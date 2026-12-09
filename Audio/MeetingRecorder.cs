@@ -1,0 +1,233 @@
+using NAudio.CoreAudioApi;
+using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
+
+// NAudio 3 는 새 Builder API 를 권하지만, 기존 WasapiCapture/WasapiOut 도 그대로 동작한다.
+#pragma warning disable CS0618
+
+namespace Kkeujeok.Audio;
+
+/// <summary>
+/// 마이크 + PC 소리(스피커로 나가는 소리)를 동시에 녹음한다.
+///   - 녹음 중: 각각 원래 포맷 그대로(16비트로만 줄여서) mic.wav / system.wav 에 쓴다.
+///   - 끝낸 뒤: 둘을 모노 16kHz 로 바꿔 섞어 audio.wav 하나로 만든다 (Whisper 입력 포맷).
+/// 둘 중 하나가 없거나 실패해도 나머지 하나로 계속한다.
+/// </summary>
+internal sealed class MeetingRecorder : IDisposable
+{
+    public const int TargetSampleRate = 16000;
+
+    private readonly string _folder;
+    private readonly List<Source> _sources = new();
+    private WasapiOut _silencePlayer;
+
+    public MeetingRecorder(string folder) => _folder = folder;
+
+    /// <summary>녹음 중인 장치 설명 (예: "마이크 + PC 소리").</summary>
+    public string SourceDescription { get; private set; } = "";
+
+    /// <summary>최근 소리 크기 0~1 (UI 레벨 표시용, 읽으면 0으로 초기화).</summary>
+    public float TakePeak()
+    {
+        float peak = 0;
+        foreach (var s in _sources) peak = Math.Max(peak, s.TakePeak());
+        return Math.Min(1f, peak);
+    }
+
+    /// <summary>녹음 시작. 장치를 하나도 열 수 없으면 예외.</summary>
+    public void Start()
+    {
+        Directory.CreateDirectory(_folder);
+        var errors = new List<string>();
+
+        TryAdd(() => new WasapiCapture(), "mic.wav", "마이크", errors);
+        TryAdd(() => new WasapiLoopbackCapture(), "system.wav", "PC 소리", errors);
+
+        if (_sources.Count == 0)
+            throw new InvalidOperationException("녹음할 장치를 열 수 없습니다.\n" + string.Join("\n", errors));
+
+        // 루프백은 아무 소리도 안 나갈 때 데이터가 끊긴다 → 무음을 계속 틀어 시간축을 유지
+        var loopback = _sources.FirstOrDefault(s => s.Capture is WasapiLoopbackCapture);
+        if (loopback != null)
+        {
+            try
+            {
+                _silencePlayer = new WasapiOut(AudioClientShareMode.Shared, 100);
+                _silencePlayer.Init(new SilenceProvider(loopback.Capture.WaveFormat));
+                _silencePlayer.Play();
+            }
+            catch { _silencePlayer?.Dispose(); _silencePlayer = null; } // 없어도 녹음은 된다
+        }
+
+        foreach (var s in _sources) s.Capture.StartRecording();
+        SourceDescription = string.Join(" + ", _sources.Select(s => s.Label));
+    }
+
+    private void TryAdd(Func<WasapiCapture> create, string fileName, string label, List<string> errors)
+    {
+        try
+        {
+            var capture = create();
+            _sources.Add(new Source(capture, Path.Combine(_folder, fileName), label));
+        }
+        catch (Exception ex)
+        {
+            errors.Add($"{label}: {ex.Message}");
+        }
+    }
+
+    /// <summary>녹음을 멈추고 파일을 닫는다.</summary>
+    public async Task StopAsync()
+    {
+        await Task.WhenAll(_sources.Select(s => s.StopAsync()));
+        _silencePlayer?.Stop();
+    }
+
+    /// <summary>mic.wav + system.wav → audio.wav (16kHz 모노 16비트). 원본은 지운다.</summary>
+    public static void MixToFile(string folder, string outputPath)
+    {
+        var raw = new[] { "mic.wav", "system.wav" }
+            .Select(f => Path.Combine(folder, f))
+            .Where(f => File.Exists(f) && new FileInfo(f).Length > 1024)
+            .ToList();
+        if (raw.Count == 0) throw new InvalidOperationException("녹음된 소리가 없습니다.");
+
+        var readers = raw.Select(f => new AudioFileReader(f)).ToList();
+        try
+        {
+            var mixer = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(TargetSampleRate, 1));
+            foreach (var reader in readers)
+            {
+                ISampleProvider mono = new DownmixToMono(reader);
+                if (mono.WaveFormat.SampleRate != TargetSampleRate)
+                    mono = new WdlResamplingSampleProvider(mono, TargetSampleRate);
+                mixer.AddMixerInput(mono);
+            }
+            WaveFileWriter.CreateWaveFile16(outputPath, mixer);
+        }
+        finally
+        {
+            foreach (var r in readers) r.Dispose();
+        }
+
+        foreach (var f in raw)
+        {
+            try { File.Delete(f); } catch { /* 지우지 못해도 회의록에는 지장 없음 */ }
+        }
+    }
+
+    public void Dispose()
+    {
+        foreach (var s in _sources) s.Dispose();
+        _silencePlayer?.Dispose();
+    }
+
+    // ───────────────────────── 장치 하나 ─────────────────────────
+
+    /// <summary>캡처 장치 하나와 그 출력 파일. float 샘플은 16비트로 줄여 디스크 사용량을 반으로.</summary>
+    private sealed class Source : IDisposable
+    {
+        private readonly WaveFileWriter _writer;
+        private readonly bool _isFloat;
+        private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private byte[] _convertBuffer = Array.Empty<byte>();
+        private float _peak;
+
+        public Source(WasapiCapture capture, string path, string label)
+        {
+            Capture = capture;
+            Label = label;
+            var format = capture.WaveFormat;
+            _isFloat = format.Encoding == WaveFormatEncoding.IeeeFloat
+                       || (format.Encoding == WaveFormatEncoding.Extensible && format.BitsPerSample == 32);
+            var fileFormat = _isFloat ? new WaveFormat(format.SampleRate, 16, format.Channels) : format;
+            _writer = new WaveFileWriter(path, fileFormat);
+
+            capture.DataAvailable += OnData;
+            capture.RecordingStopped += (_, _) =>
+            {
+                _writer.Dispose(); // WAV 헤더 길이 확정
+                _stopped.TrySetResult();
+            };
+        }
+
+        public WasapiCapture Capture { get; }
+        public string Label { get; }
+
+        public float TakePeak() => Interlocked.Exchange(ref _peak, 0f);
+
+        private void OnData(object sender, WaveInEventArgs e)
+        {
+            if (e.BytesRecorded == 0) return;
+            if (!_isFloat)
+            {
+                _writer.Write(e.Buffer, 0, e.BytesRecorded);
+                return;
+            }
+
+            int samples = e.BytesRecorded / 4;
+            if (_convertBuffer.Length < samples * 2) _convertBuffer = new byte[samples * 2];
+            float peak = 0;
+            for (int i = 0; i < samples; i++)
+            {
+                float v = BitConverter.ToSingle(e.Buffer, i * 4);
+                float a = Math.Abs(v);
+                if (a > peak) peak = a;
+                short s = (short)(Math.Clamp(v, -1f, 1f) * short.MaxValue);
+                _convertBuffer[i * 2] = (byte)s;
+                _convertBuffer[i * 2 + 1] = (byte)(s >> 8);
+            }
+            _writer.Write(_convertBuffer, 0, samples * 2);
+            if (peak > _peak) _peak = peak;
+        }
+
+        public Task StopAsync()
+        {
+            try { Capture.StopRecording(); }
+            catch { _writer.Dispose(); _stopped.TrySetResult(); }
+            return _stopped.Task;
+        }
+
+        public void Dispose()
+        {
+            Capture.Dispose();
+            _writer.Dispose();
+        }
+    }
+
+    /// <summary>채널 수와 상관없이 평균을 내 모노로.</summary>
+    private sealed class DownmixToMono : ISampleProvider
+    {
+        private readonly ISampleProvider _source;
+        private readonly int _channels;
+        private float[] _buffer = Array.Empty<float>();
+
+        public DownmixToMono(ISampleProvider source)
+        {
+            _source = source;
+            _channels = source.WaveFormat.Channels;
+            WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(source.WaveFormat.SampleRate, 1);
+        }
+
+        public WaveFormat WaveFormat { get; }
+
+        public int Read(float[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public int Read(Span<float> buffer)
+        {
+            if (_channels == 1) return _source.Read(buffer);
+
+            int needed = buffer.Length * _channels;
+            if (_buffer.Length < needed) _buffer = new float[needed];
+            int read = _source.Read(_buffer.AsSpan(0, needed));
+            int frames = read / _channels;
+            for (int f = 0; f < frames; f++)
+            {
+                float sum = 0;
+                for (int c = 0; c < _channels; c++) sum += _buffer[f * _channels + c];
+                buffer[f] = sum / _channels;
+            }
+            return frames;
+        }
+    }
+}
