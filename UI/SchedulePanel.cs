@@ -236,24 +236,29 @@ internal sealed class SchedulePanel : Panel
         AddText("Customer", "업체", 70, frozen: true, center: true);
         AddText("Item", "Item", 110, frozen: true);
         AddText("Kind", "종류", 92, frozen: true, center: true);
+        AddText("Jira", "Jira", 52, frozen: true, center: true); // Jira 설정이 있을 때만 보임
         AddText("Step", "단계", 150, frozen: true);
         AddText("Start", "시작", 46, frozen: true, center: true);
         AddText("End", "종료", 46, frozen: true, center: true);
         AddText("Status", "현황", 40, frozen: true, center: true, readOnly: true);
         AddText("Owner", "담당자", 56, frozen: false);
         AddText("Gantt", "", 100, frozen: false, readOnly: true);
-        foreach (var n in new[] { "Customer", "Kind", "Start", "End", "Status", "Owner" }) grid.Columns[n].DefaultCellStyle.Font = Theme.ContentSmall;
+        foreach (var n in new[] { "Customer", "Kind", "Jira", "Start", "End", "Status", "Owner" }) grid.Columns[n].DefaultCellStyle.Font = Theme.ContentSmall;
 
         grid.CellPainting += OnCellPainting;
         grid.CellParsing += OnCellParsing;
         grid.CellValueChanged += OnCellValueChanged;
         grid.CellDoubleClick += OnCellDoubleClick;
+        grid.CellClick += OnJiraCellClick;
+        grid.CellMouseEnter += (_, e) =>
+            grid.Cursor = e.RowIndex >= 0 && e.ColumnIndex >= 0 && grid.Columns[e.ColumnIndex].Name == "Jira"
+                          && grid.Rows[e.RowIndex].Cells[e.ColumnIndex].Value is string { Length: > 0 } ? Cursors.Hand : Cursors.Default;
         grid.DataError += (_, e) => e.ThrowException = false;
         grid.MouseDown += (_, e) =>
         {
             if (e.Button != MouseButtons.Right) return;
             var hit = grid.HitTest(e.X, e.Y);
-            if (hit.RowIndex >= 0) grid.CurrentCell = grid.Rows[hit.RowIndex].Cells[Math.Max(0, Math.Min(hit.ColumnIndex, 6))];
+            if (hit.RowIndex >= 0) grid.CurrentCell = grid.Rows[hit.RowIndex].Cells[Math.Max(0, Math.Min(hit.ColumnIndex, 7))];
         };
         grid.KeyDown += OnGridKeyDown;
         grid.KeyHook = OnGridEditKey;
@@ -296,6 +301,7 @@ internal sealed class SchedulePanel : Panel
         _weekButton.ForeColor = _settings.ScheduleWeekly ? Theme.Accent : Theme.TextDim;
         _monthButton.ForeColor = _settings.ScheduleWeekly ? Theme.TextDim : Theme.Accent;
 
+        _grid.Columns["Jira"].Visible = Profile.Current.Jira.IsConfigured;
         _filling = true;
         _grid.Rows.Clear();
         var today = DateTime.Today;
@@ -307,7 +313,7 @@ internal sealed class SchedulePanel : Panel
             string state = t.Done ? "완료"
                          : left is null ? "진행"
                          : left < 0 ? "지연" : left == 0 ? "오늘" : $"D-{left}";
-            int r = _grid.Rows.Add("", i == 0 ? "할 일" : "", "", t.Text, Short(t.CreatedAt), t.DueDate is DateTime due ? Short(due) : "", state, "", "");
+            int r = _grid.Rows.Add("", i == 0 ? "할 일" : "", "", "", t.Text, Short(t.CreatedAt), t.DueDate is DateTime due ? Short(due) : "", state, "", "");
             var row = _grid.Rows[r];
             row.Tag = t;
             row.ReadOnly = true;
@@ -324,7 +330,7 @@ internal sealed class SchedulePanel : Panel
             var item = events[i];
             var st = item.Steps[0];
             string state = StateOf(item, st, today);
-            int r = _grid.Rows.Add("", i == 0 ? "일정" : "", "", st.Name, Short(st.Start), Short(st.End), state, st.Owner, "");
+            int r = _grid.Rows.Add("", i == 0 ? "일정" : "", "", "", st.Name, Short(st.Start), Short(st.End), state, st.Owner, "");
             var row = _grid.Rows[r];
             row.Tag = (item, st);
             row.Cells["Item"].ReadOnly = true;
@@ -339,24 +345,29 @@ internal sealed class SchedulePanel : Panel
             for (int i = 0; i < item.Steps.Count; i++)
             {
                 var st = item.Steps[i];
-                int r = _grid.Rows.Add(i == 0 ? item.Customer : "", i == 0 ? item.Name : "", i == 0 ? item.Kind : "", st.Name, Short(st.Start), Short(st.End), st.StatusText(today), st.Owner, "");
+                int r = _grid.Rows.Add(i == 0 ? item.Customer : "", i == 0 ? item.Name : "", i == 0 ? item.Kind : "", i == 0 ? JiraText(item) : "", st.Name, Short(st.Start), Short(st.End), st.StatusText(today), st.Owner, "");
                 var row = _grid.Rows[r];
                 row.Tag = (item, st);
                 row.Cells["Item"].ReadOnly = i != 0;
                 row.Cells["Kind"].ReadOnly = i != 0;
                 row.Cells["Customer"].ReadOnly = i != 0;
+                row.Cells["Jira"].ReadOnly = i != 0;
                 row.Cells["Kind"].Style.ForeColor = KindColor(item.Kind);
                 row.Cells["Status"].Style.ForeColor = StatusColor(st.StatusText(today));
                 if (i == 0)
                 {
                     row.Cells["Item"].Style.Font = Theme.ContentHeading;
                     row.Cells["Item"].ToolTipText = ItemTip(item);
-                    if (item.JiraKey.Length > 0) row.Cells["Kind"].ToolTipText = "Jira " + item.JiraKey;
+                    var jira = row.Cells["Jira"];
+                    jira.Style.ForeColor = item.JiraKey.Length > 0 ? Theme.Accent : Theme.TextDim;
+                    jira.ToolTipText = item.JiraKey.Length > 0
+                        ? $"{item.JiraKey} · 눌러서 진행 추가 / 열기"
+                        : "눌러서 Jira 이슈 만들기 · 이미 있는 이슈는 번호를 쳐서 연결";
                 }
             }
             if (item.Steps.Count == 0 && item.IsTest)
             {
-                int r = _grid.Rows.Add(item.Customer, item.Name, item.Kind, "(단계 없음 · 우클릭으로 추가)", "", "", "", "", "");
+                int r = _grid.Rows.Add(item.Customer, item.Name, item.Kind, JiraText(item), "(단계 없음 · 우클릭으로 추가)", "", "", "", "", "");
                 _grid.Rows[r].Tag = (item, (EvalStep)null);
             }
         }
@@ -476,6 +487,7 @@ internal sealed class SchedulePanel : Panel
         {
             case "Item" when value.Length > 0: item.Name = value; break;
             case "Kind": item.Kind = value; break;
+            case "Jira": item.JiraKey = NormalizeKey(value); break;
             case "Customer": item.Customer = value; RememberCustomer(value); break;
             case "Owner" when step != null: step.Owner = value; break;
             case "Step" when step != null && value.Length > 0:
@@ -503,6 +515,7 @@ internal sealed class SchedulePanel : Panel
         var (_, step) = TagOf(_grid.Rows[e.RowIndex]);
         if (step == null) return;
         string name = _grid.Columns[e.ColumnIndex].Name;
+        if (name == "Jira") return; // 한 번 누르면 메뉴
         if (name is "Status" or "Gantt")
             SetStatus(step, step.Status == StepStatus.Done ? StepStatus.Auto : StepStatus.Done);
         else
@@ -843,6 +856,56 @@ internal sealed class SchedulePanel : Panel
             st.Status = StepStatus.Done;
         Changed();
         _status.Text = $"Jira {key} 만들었어요 · 우클릭 → 'Jira {key} 열기'";
+    }
+
+    /// <summary>Jira 칸 글자: 키가 있으면 번호(1021), 없으면 "+ 만들기".</summary>
+    private static string JiraText(EvalItem item) =>
+        item.JiraKey.Length > 0 ? item.JiraKey[(item.JiraKey.LastIndexOf('-') + 1)..] : item.IsIssue ? "+ 만들기" : "+";
+
+    /// <summary>"1021" → "ISSUE-1021", "issue-1021" → "ISSUE-1021", 주소를 붙여넣어도 키만. 비우거나 "+ 만들기" 그대로면 연결 해제.</summary>
+    private static string NormalizeKey(string text)
+    {
+        text = text.Trim();
+        var m = System.Text.RegularExpressions.Regex.Match(text, @"([A-Za-z][A-Za-z0-9_]*-\d+)\s*$|/browse/([A-Za-z][A-Za-z0-9_]*-\d+)");
+        if (m.Success) return (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).ToUpperInvariant();
+        if (text.Length > 0 && text.All(char.IsDigit) && Profile.Current.Jira.ProjectKey.Length > 0)
+            return $"{Profile.Current.Jira.ProjectKey.ToUpperInvariant()}-{text}";
+        return "";
+    }
+
+    /// <summary>Jira 칸 한 번 누르기: 키가 있으면 진행 추가·열기, 없으면 만들기·번호로 연결.</summary>
+    private void OnJiraCellClick(object sender, DataGridViewCellEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.ColumnIndex < 0 || _grid.Columns[e.ColumnIndex].Name != "Jira") return;
+        var cell = _grid.Rows[e.RowIndex].Cells[e.ColumnIndex];
+        if (cell.ReadOnly || cell.Value is not string { Length: > 0 }) return;
+        var (item, _) = TagOf(_grid.Rows[e.RowIndex]);
+        if (item == null) return;
+
+        var menu = new ContextMenuStrip { Renderer = _menu.Renderer, Font = _menu.Font };
+        void Item(string text, Action act) => menu.Items.Add(text, null, (_, _) => act()).ForeColor = Theme.Text;
+        if (item.JiraKey.Length > 0)
+        {
+            Item("진행 추가…", () => AddJiraProgress(item));
+            Item($"{item.JiraKey} 열기", () => OpenUrl(JiraClient.IssueUrl(Profile.Current.Jira, item.JiraKey)));
+            Item("다른 이슈로 바꾸기 (번호 입력)", () => EditJiraCell(cell));
+            Item("연결 끊기", () => { item.JiraKey = ""; Changed(); });
+        }
+        else
+        {
+            Item("Jira 이슈 만들기…", () => CreateJiraIssue(item));
+            Item("이미 있는 이슈 연결 (번호 입력)", () => EditJiraCell(cell));
+        }
+        menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
+        var rect = _grid.GetCellDisplayRectangle(e.ColumnIndex, e.RowIndex, false);
+        menu.Show(_grid, new Point(rect.Left, rect.Bottom));
+    }
+
+    private void EditJiraCell(DataGridViewCell cell)
+    {
+        _grid.CurrentCell = cell;
+        _grid.BeginEdit(false);
+        if (_grid.EditingControl is TextBox tb) { tb.Text = ""; }
     }
 
     private async void AddJiraProgress(EvalItem item)
