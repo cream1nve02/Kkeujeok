@@ -50,7 +50,7 @@ Windows 시작할 때 켜려면 `Kkeujeok.exe` 바로가기를 `shell:startup` �
 - [주간]/[월간] 배율, 오늘 줄은 빨간 선
 - **마무리 기록**: 일정을 끝내면 원인·조치(이슈) 또는 결과를 한 줄씩 남김. Item 칸에 마우스를 올리면 보이고, 찾기와 월간보고에 쓰임 (우클릭 → "마무리 기록 고치기…")
 - **업체 모아보기**: 우클릭 → "'업체' 모아보기" = 그 업체의 일정 · 할 일 · 메모 · 회의록
-- **Jira 이슈 만들기**: 우클릭 → "Jira 이슈 만들기…". 만들면 이슈 키가 붙고, 이름에 `Jira`가 든 단계는 완료로. 이후 우클릭 → "Jira 키 열기"
+- **Jira 이슈 만들기**: 우클릭 → "Jira 이슈 만들기…". 프로젝트의 입력 칸(필수 칸 \*)이 그대로 나오고, 사람 칸은 최근 이슈에 있던 사람 중에서, 값은 업체별로 지난번 것을 기억. 만들면 이슈 키가 붙고, 이름에 `Jira`가 든 단계는 완료로. 이후 우클릭 → "Jira 키 열기"
 
 ### 찾기 (Ctrl+F, 위쪽 돋보기)
 - 띄어쓰기로 나눈 낱말이 모두 든 것을 최신순으로. 결과를 두 번 누르거나 Enter = 그 자리로 이동 (할 일·메모 줄 선택, 일정표 줄, 회의록 창)
@@ -108,6 +108,8 @@ Windows 시작할 때 켜려면 `Kkeujeok.exe` 바로가기를 `shell:startup` �
 | `Jira.BaseUrl` | Jira 주소 (예: `https://your-site.atlassian.net`). 비우면 Jira 기능 꺼짐 |
 | `Jira.Email` | Jira Cloud 로그인 이메일. 비우면 Server/Data Center 개인 액세스 토큰으로 봄 |
 | `Jira.ProjectKey` / `Jira.IssueType` | 이슈를 만들 프로젝트 키 / 이슈 유형 이름 (기본 `Task`) |
+| `Jira.ShowFields` | 이슈 만들기 창에 보일 칸 id 목록. 비우면 Jira가 알려 주는 칸 전부 (필수 칸은 항상) |
+| `Jira.ExtraFields` | 늘 같은 값을 넣을 칸 (Jira REST `fields` 형식). 여기 적은 칸은 창에 안 보임 |
 
 Jira 토큰은 파일에 적지 않고 **사용자 환경 변수 `JIRA_API_TOKEN`** 으로 넣습니다 (Windows 검색 → "계정의 환경 변수 편집").
 

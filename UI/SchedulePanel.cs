@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json.Nodes;
 using Kkeujeok.Ai;
 using Kkeujeok.Model;
 
@@ -34,6 +35,10 @@ internal sealed class SchedulePanel : Panel
     private readonly Label _emptyLabel;
     private readonly ContextMenuStrip _menu = new();
     private readonly CheckBox _showFinished;
+
+    /// <summary>Jira 이슈 만들기 창에서 넣은 값 ("업체|칸" → JSON). 본창이 DashData.JiraPicks 를 넣어 준다.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public Dictionary<string, string> JiraPicks { get; set; } = new();
 
     /// <summary>우클릭 → 업체 모아보기 (업체 이름으로 찾기 창).</summary>
     public event Action<string> CustomerViewRequested;
@@ -771,19 +776,59 @@ internal sealed class SchedulePanel : Panel
                 Program.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        if (!Confirm($"Jira {jira.ProjectKey} 프로젝트에 이슈를 만들까요?\n\n제목: {item.FullName}")) return;
+        // 이슈 만들기 칸 (프로젝트 설정) + 사람 칸 후보 (최근 이슈에서)
+        _status.Text = "Jira 칸 정보 불러오는 중…";
+        List<JiraClient.Field> fields;
+        Dictionary<string, List<JiraClient.JiraUser>> users;
+        try
+        {
+            fields = (await JiraClient.CreateFieldsAsync(jira))
+                .Where(f => f.Required || jira.ShowFields.Count == 0 || jira.ShowFields.Contains(f.Id))
+                .Where(f => !jira.ExtraFields.ContainsKey(f.Id)) // 고정값은 창에 안 보임
+                .ToList();
+            users = await JiraClient.RecentUsersAsync(jira, fields.Where(f => f.IsUser).Select(f => f.Id));
+        }
+        catch (Exception ex)
+        {
+            _status.Text = "Jira 에 연결하지 못했어요";
+            MessageBox.Show(FindForm(), ex.Message, Program.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        _status.Text = "";
+
+        // 지난번 값: 같은 업체에서 넣은 값 → 아무 업체에서나 마지막 값
+        JsonNode Last(string field)
+        {
+            string json = JiraPicks.GetValueOrDefault($"{item.Customer}|{field}") ?? JiraPicks.GetValueOrDefault($"*|{field}");
+            try { return json == null ? null : JsonNode.Parse(json); } catch { return null; }
+        }
+
+        string summary;
+        Dictionary<string, JsonNode> values;
+        using (var dialog = new JiraCreateDialog(item, jira, fields, users, Last) { TopMost = FindForm()?.TopMost ?? false })
+        {
+            if (dialog.ShowDialog(FindForm()) != DialogResult.OK) return;
+            summary = dialog.Summary;
+            values = dialog.Values;
+        }
 
         _status.Text = "Jira 이슈 만드는 중…";
         string key;
         try
         {
-            key = await JiraClient.CreateIssueAsync(jira, item.FullName, JiraDescription(item));
+            key = await JiraClient.CreateIssueAsync(jira, summary, JiraDescription(item), values);
         }
         catch (Exception ex)
         {
             _status.Text = "Jira 이슈를 만들지 못했어요";
             MessageBox.Show(FindForm(), ex.Message, Program.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
+        }
+        foreach (var (field, value) in values)
+        {
+            string json = value.ToJsonString();
+            JiraPicks[$"{item.Customer}|{field}"] = json;
+            JiraPicks[$"*|{field}"] = json;
         }
         item.JiraKey = key;
         // "Jira 이슈 등록" 같은 단계는 끝난 걸로

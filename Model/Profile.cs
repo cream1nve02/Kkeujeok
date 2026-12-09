@@ -67,6 +67,15 @@ public sealed class JiraSettings
     /// <summary>이슈 유형 이름 (예: Task, Bug, 작업).</summary>
     public string IssueType { get; set; } = "Task";
 
+    /// <summary>
+    /// 프로젝트가 필수로 요구하는 칸 등, 이슈 만들 때 같이 보낼 값 (Jira REST 의 fields 형식 그대로).
+    /// 예: { "customfield_10050": [ { "value": "하루 이내" } ], "customfield_10029": { "accountId": "..." } }
+    /// </summary>
+    public System.Text.Json.Nodes.JsonObject ExtraFields { get; set; } = new();
+
+    /// <summary>이슈 만들기 창에 보일 칸 id (예: customfield_10029). 비우면 Jira 가 알려 주는 칸 전부 (필수 칸은 항상).</summary>
+    public List<string> ShowFields { get; set; } = new();
+
     [JsonIgnore]
     public bool IsConfigured => BaseUrl.Trim().Length > 0 && ProjectKey.Trim().Length > 0;
 }
@@ -208,6 +217,8 @@ public sealed class Profile
         p.Jira.Email = (p.Jira.Email ?? "").Trim();
         p.Jira.ProjectKey = (p.Jira.ProjectKey ?? "").Trim();
         if (string.IsNullOrWhiteSpace(p.Jira.IssueType)) p.Jira.IssueType = "Task";
+        p.Jira.ExtraFields ??= new();
+        p.Jira.ShowFields = (p.Jira.ShowFields ?? new()).Where(f => !string.IsNullOrWhiteSpace(f)).Select(f => f.Trim()).ToList();
         return p;
     }
 }

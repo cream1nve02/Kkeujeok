@@ -334,6 +334,7 @@ internal sealed class MainForm : Form, IMessageFilter
                                                _todoList.AddItems(new[] { new TaskItem { Text = body, DueDate = due } });
                                            });
         _schedulePanel.CustomerViewRequested += name => OpenSearch(name);
+        _schedulePanel.JiraPicks = _data.JiraPicks;
         return _schedulePanel;
     }
 

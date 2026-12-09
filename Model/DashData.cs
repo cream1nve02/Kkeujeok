@@ -96,6 +96,9 @@ public sealed class DashData
     /// <summary>한 번 적은 업체 이름 (최근 순). 업체 칸 자동완성용.</summary>
     public List<string> Customers { get; set; } = new();
 
+    /// <summary>Jira 이슈 만들 때 고른 사람: "업체|칸" → accountId (다음에 같은 업체면 그 사람으로).</summary>
+    public Dictionary<string, string> JiraPicks { get; set; } = new();
+
     public WindowSettings Window { get; set; } = new();
 
     // ── v1 호환: 읽기만 하고 Todos 로 합친 뒤 null 로 비워 저장하지 않는다 ──
@@ -115,6 +118,7 @@ public sealed class DashData
         Clips ??= new();
         Evaluations ??= new();
         Customers ??= new();
+        JiraPicks ??= new();
         Customers.RemoveAll(string.IsNullOrWhiteSpace);
         Evaluations.RemoveAll(e => e == null);
         foreach (var e in Evaluations)

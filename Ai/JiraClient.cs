@@ -7,7 +7,8 @@ using Kkeujeok.Model;
 namespace Kkeujeok.Ai;
 
 /// <summary>
-/// Jira 이슈 만들기 (REST). 주소·프로젝트는 profile.json 의 Jira, 토큰은 JIRA_API_TOKEN 환경 변수.
+/// Jira REST: 이슈 만들기와 그 화면에 필요한 칸 정보.
+/// 주소·프로젝트는 profile.json 의 Jira, 토큰은 JIRA_API_TOKEN 환경 변수.
 ///   Email 이 있으면 Jira Cloud: Basic(이메일:API 토큰), /rest/api/3
 ///   Email 이 없으면 Server/Data Center: Bearer(개인 액세스 토큰), /rest/api/2
 /// </summary>
@@ -22,13 +23,121 @@ internal static class JiraClient
 
     public static string IssueUrl(JiraSettings s, string key) => $"{s.BaseUrl}/browse/{Uri.EscapeDataString(key)}";
 
-    /// <summary>이슈를 만들고 키(ABC-123)를 돌려준다.</summary>
-    public static async Task<string> CreateIssueAsync(JiraSettings s, string summary, string description, CancellationToken ct = default)
-    {
-        string token = Token;
-        if (token.Length == 0) throw new InvalidOperationException($"{TokenVariable} 환경 변수가 없습니다.");
-        bool cloud = s.Email.Length > 0;
+    private static bool Cloud(JiraSettings s) => s.Email.Length > 0;
+    private static string Api(JiraSettings s) => Cloud(s) ? "/rest/api/3" : "/rest/api/2";
 
+    // ───────────────────────── 칸 정보 ─────────────────────────
+
+    public sealed record Choice(string Id, string Label);
+    public sealed record JiraUser(string Id, string Name);
+
+    /// <summary>이슈 만들기 화면의 칸 하나 (createmeta).</summary>
+    public sealed class Field
+    {
+        public string Id { get; init; } = "";
+        public string Name { get; init; } = "";
+        public bool Required { get; init; }
+        /// <summary>schema.type: string, number, date, datetime, user, option, priority, array …</summary>
+        public string Type { get; init; } = "";
+        /// <summary>array 일 때 항목 종류 (option, user, component …).</summary>
+        public string Items { get; init; } = "";
+        /// <summary>schema.custom (예: …:textarea).</summary>
+        public string Custom { get; init; } = "";
+        public List<Choice> Choices { get; init; } = new();
+        public JsonNode Default { get; init; }
+
+        public bool IsUser => Type == "user" || (Type == "array" && Items == "user");
+        public bool IsMulti => Type == "array";
+    }
+
+    /// <summary>이 창에서 따로 다루거나 넣을 수 없는 칸.</summary>
+    private static readonly HashSet<string> Skipped = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "summary", "description", "issuetype", "project", "reporter", "attachment", "issuelinks", "parent",
+    };
+
+    /// <summary>프로젝트·이슈 유형의 이슈 만들기 칸 (필수 먼저, 그다음 Jira 순서).</summary>
+    public static async Task<List<Field>> CreateFieldsAsync(JiraSettings s, CancellationToken ct = default)
+    {
+        string basePath = $"{Api(s)}/issue/createmeta/{Uri.EscapeDataString(s.ProjectKey)}/issuetypes";
+        var types = await GetAsync(s, basePath + "?maxResults=200", ct);
+        var typeList = (types?["issueTypes"] ?? types?["values"])?.AsArray() ?? new JsonArray();
+        var type = typeList.FirstOrDefault(t => string.Equals(t?["name"]?.GetValue<string>(), s.IssueType, StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidOperationException($"{s.ProjectKey} 프로젝트에 '{s.IssueType}' 이슈 유형이 없습니다. " +
+                   "있는 유형: " + string.Join(", ", typeList.Select(t => t?["name"]?.GetValue<string>())));
+
+        var meta = await GetAsync(s, $"{basePath}/{type["id"]!.GetValue<string>()}?maxResults=200", ct);
+        var fields = new List<Field>();
+        foreach (var f in (meta?["fields"] ?? meta?["values"])?.AsArray() ?? new JsonArray())
+        {
+            string id = f?["fieldId"]?.GetValue<string>() ?? f?["key"]?.GetValue<string>() ?? "";
+            if (id.Length == 0 || Skipped.Contains(id)) continue;
+            var schema = f["schema"];
+            fields.Add(new Field
+            {
+                Id = id,
+                Name = f["name"]?.GetValue<string>() ?? id,
+                Required = f["required"]?.GetValue<bool>() == true,
+                Type = schema?["type"]?.GetValue<string>() ?? "",
+                Items = schema?["items"]?.GetValue<string>() ?? "",
+                Custom = schema?["custom"]?.GetValue<string>() ?? "",
+                Choices = (f["allowedValues"]?.AsArray() ?? new JsonArray())
+                    .Select(v => new Choice(v?["id"]?.ToString() ?? "", v?["value"]?.GetValue<string>() ?? v?["name"]?.GetValue<string>() ?? ""))
+                    .Where(c => c.Id.Length > 0).ToList(),
+                Default = f["hasDefaultValue"]?.GetValue<bool>() == true ? f["defaultValue"]?.DeepClone() : null,
+            });
+        }
+        return fields.OrderByDescending(f => f.Required).ToList();
+    }
+
+    /// <summary>프로젝트 최근 이슈에서 사람 칸마다 들어갔던 사람들 (많이 나온 순).</summary>
+    public static async Task<Dictionary<string, List<JiraUser>>> RecentUsersAsync(JiraSettings s, IEnumerable<string> fieldIds, CancellationToken ct = default)
+    {
+        var ids = fieldIds.ToList();
+        var result = ids.ToDictionary(id => id, _ => new List<JiraUser>());
+        if (ids.Count == 0) return result;
+
+        var query = new JsonObject
+        {
+            ["jql"] = $"project = \"{s.ProjectKey}\" ORDER BY created DESC",
+            ["maxResults"] = 100,
+            ["fields"] = new JsonArray(ids.Select(i => (JsonNode)i).ToArray()),
+        };
+        var body = await SendAsync(s, HttpMethod.Post, Cloud(s) ? "/rest/api/3/search/jql" : "/rest/api/2/search", query, ct);
+        foreach (var id in ids)
+        {
+            var users = new List<JiraUser>();
+            foreach (var issue in body?["issues"]?.AsArray() ?? new JsonArray())
+            {
+                var v = issue?["fields"]?[id];
+                foreach (var u in v is JsonArray arr ? arr.ToList() : new List<JsonNode> { v })
+                {
+                    string uid = u?["accountId"]?.GetValue<string>() ?? u?["name"]?.GetValue<string>() ?? "";
+                    if (uid.Length > 0) users.Add(new JiraUser(uid, u["displayName"]?.GetValue<string>() ?? uid));
+                }
+            }
+            result[id] = users.GroupBy(u => u.Id).OrderByDescending(g => g.Count()).Select(g => g.First()).ToList();
+        }
+        return result;
+    }
+
+    /// <summary>사람 값: Cloud = {accountId}, Server = {name}.</summary>
+    public static JsonObject UserValue(JiraSettings s, string id) =>
+        Cloud(s) ? new JsonObject { ["accountId"] = id } : new JsonObject { ["name"] = id };
+
+    /// <summary>값에서 사람 id 를 꺼낸다 (기억해 둔 값 → 화면 선택용).</summary>
+    public static string UserIdOf(JsonNode v) => v?["accountId"]?.GetValue<string>() ?? v?["name"]?.GetValue<string>() ?? "";
+
+    /// <summary>여러 줄 글 칸 값: Cloud 의 textarea 는 문서 형식(ADF).</summary>
+    public static JsonNode TextValue(JiraSettings s, Field f, string text) =>
+        Cloud(s) && f.Custom.EndsWith(":textarea", StringComparison.Ordinal) ? Adf(text) : JsonValue.Create(text);
+
+    // ───────────────────────── 이슈 만들기 ─────────────────────────
+
+    /// <summary>이슈를 만들고 키(ABC-123)를 돌려준다. values = 칸 id → Jira 값.</summary>
+    public static async Task<string> CreateIssueAsync(JiraSettings s, string summary, string description,
+                                                      IDictionary<string, JsonNode> values, CancellationToken ct = default)
+    {
         var fields = new JsonObject
         {
             ["project"] = new JsonObject { ["key"] = s.ProjectKey },
@@ -36,15 +145,33 @@ internal static class JiraClient
             ["issuetype"] = new JsonObject { ["name"] = s.IssueType },
         };
         if (description.Length > 0)
-            fields["description"] = cloud ? Adf(description) : description;
+            fields["description"] = Cloud(s) ? Adf(description) : description;
+        foreach (var (name, value) in s.ExtraFields) // profile.json 에 고정해 둔 값
+            fields[name] = value?.DeepClone();
+        foreach (var (name, value) in values)
+            fields[name] = value?.DeepClone();
+
+        var body = await SendAsync(s, HttpMethod.Post, $"{Api(s)}/issue", new JsonObject { ["fields"] = fields }, ct);
+        string key = body?["key"]?.GetValue<string>() ?? "";
+        if (key.Length == 0) throw new InvalidOperationException("Jira 응답에 이슈 키가 없습니다.");
+        return key;
+    }
+
+    // ───────────────────────── HTTP ─────────────────────────
+
+    private static Task<JsonNode> GetAsync(JiraSettings s, string path, CancellationToken ct) =>
+        SendAsync(s, HttpMethod.Get, path, null, ct);
+
+    private static async Task<JsonNode> SendAsync(JiraSettings s, HttpMethod method, string path, JsonNode json, CancellationToken ct)
+    {
+        string token = Token;
+        if (token.Length == 0) throw new InvalidOperationException($"{TokenVariable} 환경 변수가 없습니다.");
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"{s.BaseUrl}/rest/api/{(cloud ? 3 : 2)}/issue")
-        {
-            Content = new StringContent(new JsonObject { ["fields"] = fields }.ToJsonString(), Encoding.UTF8, "application/json"),
-        };
+        using var request = new HttpRequestMessage(method, s.BaseUrl + path);
+        if (json != null) request.Content = new StringContent(json.ToJsonString(), Encoding.UTF8, "application/json");
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.Authorization = cloud
+        request.Headers.Authorization = Cloud(s)
             ? new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{s.Email}:{token}")))
             : new AuthenticationHeaderValue("Bearer", token);
 
@@ -52,13 +179,10 @@ internal static class JiraClient
         string body = await response.Content.ReadAsStringAsync(ct);
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException($"Jira 가 거절했습니다 ({(int)response.StatusCode}). {ErrorText(body)}".Trim());
-
-        string key = JsonNode.Parse(body)?["key"]?.GetValue<string>() ?? "";
-        if (key.Length == 0) throw new InvalidOperationException("Jira 응답에 이슈 키가 없습니다.");
-        return key;
+        return body.Length == 0 ? null : JsonNode.Parse(body);
     }
 
-    /// <summary>Jira Cloud 설명 칸 형식 (Atlassian Document Format): 줄마다 문단 하나.</summary>
+    /// <summary>Jira Cloud 문서 형식 (Atlassian Document Format): 줄마다 문단 하나.</summary>
     private static JsonObject Adf(string text)
     {
         var content = new JsonArray();
