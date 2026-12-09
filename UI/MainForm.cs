@@ -664,15 +664,29 @@ internal sealed class MainForm : Form, IMessageFilter
         int width = w.Width > 0 ? w.Width : LogicalToDeviceUnits(DefaultWidth);
         int height = w.Height > 0 ? w.Height : LogicalToDeviceUnits(720);
         var saved = new Rectangle(w.X, w.Y, width, height);
-        bool onScreen = w.X != int.MinValue && Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(saved));
-        if (!onScreen)
+        SetBoundsSafely(FitOneScreen(saved, w.X != int.MinValue));
+        UpdateHeaderButtons(); // 자리 예약은 핸들이 생긴 뒤 OnShown 에서
+    }
+
+    /// <summary>
+    /// 창이 모니터 한 대 안에만 있게 맞춘다. 가운데가 든 모니터(없으면 주 모니터)에 넣고,
+    /// 그 모니터보다 크면 줄인다. 모니터 구성이 바뀌어 저장 위치가 없어졌으면 주 모니터 오른쪽 끝.
+    /// </summary>
+    private static Rectangle FitOneScreen(Rectangle r, bool hasSaved)
+    {
+        var center = new Point(r.Left + r.Width / 2, r.Top + r.Height / 2);
+        var screen = hasSaved ? Screen.AllScreens.FirstOrDefault(s => s.WorkingArea.Contains(center)) : null;
+        if (screen == null)
         {
-            var area = Screen.PrimaryScreen.WorkingArea;
-            saved = new Rectangle(area.Right - width, area.Top, width, area.Height);
+            var main = Screen.PrimaryScreen.WorkingArea;
+            int w0 = Math.Min(r.Width, main.Width);
+            return new Rectangle(main.Right - w0, main.Top, w0, main.Height);
         }
 
-        SetBoundsSafely(saved);
-        UpdateHeaderButtons(); // 자리 예약은 핸들이 생긴 뒤 OnShown 에서
+        var a = screen.WorkingArea;
+        int w = Math.Min(r.Width, a.Width), h = Math.Min(r.Height, a.Height);
+        int x = Math.Clamp(r.Left, a.Left, a.Right - w), y = Math.Clamp(r.Top, a.Top, a.Bottom - h);
+        return new Rectangle(x, y, w, h);
     }
 
     private bool IsReserved => _appBar?.IsRegistered == true;
@@ -863,6 +877,8 @@ internal sealed class MainForm : Form, IMessageFilter
     {
         // 해상도/모니터 구성이 바뀌면 다시 오른쪽에 맞춘다
         if (IsReserved) BeginInvoke(ReserveRight);
+        else if (WindowState == FormWindowState.Normal)
+            BeginInvoke(() => { SetBoundsSafely(FitOneScreen(Bounds, true)); RememberBounds(); });
     }
 
     // ───────────────────────── 생명주기 ─────────────────────────

@@ -110,6 +110,9 @@ internal sealed class AppBar
                 IsRegistered = SHAppBarMessage(ABM_NEW, ref reg) != UIntPtr.Zero;
             }
 
+            // 어떤 이유로 창이 커져 있어도 모니터 절반을 넘게 예약하지 않는다 (예약이 쌓여 화면을 다 먹는 것 방지)
+            width = Math.Clamp(width, 200, (info.rcMonitor.Right - info.rcMonitor.Left) / 2);
+
             int windowCenter = (frame.Left + frame.Right) / 2;
             int monitorCenter = (info.rcMonitor.Left + info.rcMonitor.Right) / 2;
             bool left = windowCenter < monitorCenter;
