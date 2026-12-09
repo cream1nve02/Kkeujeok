@@ -264,6 +264,90 @@ internal static class JiraClient
         };
     }
 
+    // ───────────────────────── 진행 줄 붙이기 ─────────────────────────
+
+    /// <summary>
+    /// 이슈 설명 표의 '진행' 칸 끝에 줄(글머리표)을 붙인다. 설명을 읽어 → 표에서 해당 칸을 찾아 → 덧붙여 → 다시 저장.
+    /// 표가 없거나 Server 면 같은 내용을 댓글로 단다. 반환: true = 설명에 붙임, false = 댓글로 남김.
+    /// </summary>
+    public static async Task<bool> AddProgressAsync(JiraSettings s, string key, IReadOnlyList<string> lines,
+                                                    string label = "진행", CancellationToken ct = default)
+    {
+        string path = $"{Api(s)}/issue/{Uri.EscapeDataString(key)}";
+        if (Cloud(s))
+        {
+            var issue = await GetAsync(s, path + "?fields=description", ct);
+            var doc = issue?["fields"]?["description"];
+            if (doc != null && AppendToRow(doc, label, lines))
+            {
+                await SendAsync(s, HttpMethod.Put, path,
+                    new JsonObject { ["fields"] = new JsonObject { ["description"] = doc.DeepClone() } }, ct);
+                return true;
+            }
+        }
+        JsonNode comment = Cloud(s)
+            ? new JsonObject { ["type"] = "doc", ["version"] = 1, ["content"] = new JsonArray(Bullets(lines)) }
+            : JsonValue.Create(string.Join("\n", lines.Select(l => "* " + l)));
+        await SendAsync(s, HttpMethod.Post, path + "/comment", new JsonObject { ["body"] = comment }, ct);
+        return false;
+    }
+
+    /// <summary>문서(ADF) 안 표에서 첫 칸 글자가 label 인 줄을 찾아, 둘째 칸 글머리표 끝에 lines 를 붙인다.</summary>
+    public static bool AppendToRow(JsonNode doc, string label, IReadOnlyList<string> lines)
+    {
+        foreach (var row in Descendants(doc).Where(n => Type(n) == "tableRow"))
+        {
+            var cells = (row["content"] as JsonArray)?.Where(c => Type(c) is "tableCell" or "tableHeader").ToList();
+            if (cells == null || cells.Count < 2) continue;
+            string head = string.Concat(Descendants(cells[0]).Select(n => n?["text"]?.GetValue<string>() ?? "")).Trim();
+            if (head != label) continue;
+
+            var content = cells[1]!["content"] as JsonArray;
+            if (content == null) cells[1]!["content"] = content = new JsonArray();
+            var list = content.LastOrDefault(n => Type(n) == "bulletList");
+            if (list == null)
+            {
+                // 빈 문단만 있으면 치우고 글머리표 목록을 새로
+                foreach (var empty in content.Where(n => Type(n) == "paragraph" && n?["content"] is not JsonArray { Count: > 0 }).ToList())
+                    content.Remove(empty);
+                list = Bullets(lines);
+                content.Insert(0, list);
+                return true;
+            }
+            var items = (JsonArray)list["content"]!;
+            foreach (var l in lines) items.Add(BulletItem(l));
+            return true;
+        }
+        return false;
+    }
+
+    private static string Type(JsonNode n) => n is JsonObject o && o["type"] is JsonValue v ? v.GetValue<string>() : "";
+
+    private static IEnumerable<JsonNode> Descendants(JsonNode n)
+    {
+        if (n == null) yield break;
+        yield return n;
+        if (n["content"] is JsonArray arr)
+            foreach (var c in arr)
+                foreach (var d in Descendants(c)) yield return d;
+    }
+
+    private static JsonObject BulletItem(string line) => new()
+    {
+        ["type"] = "listItem",
+        ["content"] = new JsonArray(new JsonObject
+        {
+            ["type"] = "paragraph",
+            ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = line }),
+        }),
+    };
+
+    private static JsonObject Bullets(IEnumerable<string> lines) => new()
+    {
+        ["type"] = "bulletList",
+        ["content"] = new JsonArray(lines.Select(l => (JsonNode)BulletItem(l)).ToArray()),
+    };
+
     /// <summary>Jira Cloud 문서 형식 (Atlassian Document Format): 줄마다 문단 하나.</summary>
     private static JsonObject Adf(string text)
     {

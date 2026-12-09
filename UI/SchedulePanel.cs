@@ -740,7 +740,10 @@ internal sealed class SchedulePanel : Panel
         if (item.Customer.Length > 0)
             Add($"'{item.Customer}' 모아보기", () => CustomerViewRequested?.Invoke(item.Customer));
         if (item.JiraKey.Length > 0)
+        {
+            Add($"Jira {item.JiraKey} 진행 추가…", () => AddJiraProgress(item));
             Add($"Jira {item.JiraKey} 열기", () => OpenUrl(JiraClient.IssueUrl(Profile.Current.Jira, item.JiraKey)));
+        }
         else
             Add("Jira 이슈 만들기…", () => CreateJiraIssue(item));
         _menu.Items.Add(new ToolStripSeparator());
@@ -840,6 +843,36 @@ internal sealed class SchedulePanel : Panel
             st.Status = StepStatus.Done;
         Changed();
         _status.Text = $"Jira {key} 만들었어요 · 우클릭 → 'Jira {key} 열기'";
+    }
+
+    private async void AddJiraProgress(EvalItem item)
+    {
+        var jira = Profile.Current.Jira;
+        if (!jira.IsConfigured || JiraClient.Token.Length == 0)
+        {
+            MessageBox.Show(FindForm(), "Jira 설정이나 토큰이 없어요. 'Jira 이슈 만들기'와 같은 설정을 씁니다.",
+                            Program.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        List<string> lines;
+        using (var dialog = new JiraProgressDialog(item) { TopMost = FindForm()?.TopMost ?? false })
+        {
+            if (dialog.ShowDialog(FindForm()) != DialogResult.OK) return;
+            lines = dialog.Lines;
+        }
+        _status.Text = $"Jira {item.JiraKey} 에 붙이는 중…";
+        try
+        {
+            bool inDescription = await JiraClient.AddProgressAsync(jira, item.JiraKey, lines);
+            _status.Text = inDescription
+                ? $"Jira {item.JiraKey} 진행에 {lines.Count}줄 붙였어요"
+                : $"Jira {item.JiraKey} 설명에 '진행' 칸이 없어 댓글로 남겼어요";
+        }
+        catch (Exception ex)
+        {
+            _status.Text = "Jira 에 붙이지 못했어요";
+            MessageBox.Show(FindForm(), ex.Message, Program.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private void OpenUrl(string url)
