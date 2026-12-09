@@ -20,6 +20,7 @@ internal sealed class JiraCreateDialog : Form
     private readonly TextBox _summary;
     private readonly List<(JiraClient.Field Field, Control Input, List<JiraClient.JiraUser> Users)> _inputs = new();
     private readonly ToolTip _tips = new();
+    private readonly List<(JiraClient.DescriptionRow Row, TextBox Box)> _description = new();
     private readonly SuggestBox _suggest = new();
     private readonly IReadOnlyDictionary<string, string> _knownNames;
     private UserBox _activeUserBox;
@@ -52,6 +53,21 @@ internal sealed class JiraCreateDialog : Form
             BackColor = Theme.Input, ForeColor = Theme.Text, Font = Theme.Body,
         };
         rows.Add(Frame(_summary, 34));
+
+        // 설명 표: Jira 이슈 양식과 같은 항목. 줄마다 글머리표 하나.
+        foreach (var r in DefaultRows(item))
+        {
+            var box = new TextBox
+            {
+                Text = r.Text, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, Multiline = true,
+                AcceptsReturn = true, WordWrap = true,
+                BackColor = Theme.Input, ForeColor = Theme.Text, Font = Theme.Body,
+            };
+            rows.Add(Caption("설명 · " + r.Label));
+            rows.Add(Frame(box, r.Label is "진행" or "환경" ? 92 : 66));
+            Theme.UseDarkScrollBars(box);
+            _description.Add((r, box));
+        }
 
         foreach (var f in fields)
         {
@@ -90,6 +106,23 @@ internal sealed class JiraCreateDialog : Form
     }
 
     public string Summary => _summary.Text.Trim();
+
+    /// <summary>설명 표 (줄마다 글머리표).</summary>
+    public List<JiraClient.DescriptionRow> DescriptionRows =>
+        _description.Select(d => d.Row with { Text = d.Box.Text }).ToList();
+
+    /// <summary>처음 채워 둘 설명: 진행 = 일정 단계, 원인·해결 = 마무리 기록.</summary>
+    private static IEnumerable<JiraClient.DescriptionRow> DefaultRows(EvalItem item)
+    {
+        string progress = string.Join("\r\n", item.Steps.Select(st =>
+            $"{st.Start:MM'/'dd} {st.ShortName}" + (st.End.Date != st.Start.Date ? $" (~{st.End:MM'/'dd})" : "") +
+            (st.Status == StepStatus.Done ? " 완료" : "")));
+        yield return new("증상", "error", "");
+        yield return new("환경", "note", "카메라(펌웨어) : \r\n보드(펌웨어) : \r\nSDK버전 : ");
+        yield return new("진행", "warning", progress);
+        yield return new("원인", "success", item.Cause);
+        yield return new("해결", "info", item.Fix);
+    }
 
     protected override void OnShown(EventArgs e)
     {

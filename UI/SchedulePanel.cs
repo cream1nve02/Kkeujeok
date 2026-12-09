@@ -805,12 +805,14 @@ internal sealed class SchedulePanel : Panel
 
         string summary;
         Dictionary<string, JsonNode> values;
+        JsonNode description;
         var knownNames = JiraPicks.Where(kv => kv.Key.StartsWith('@')).ToDictionary(kv => kv.Key[1..], kv => kv.Value);
         using (var dialog = new JiraCreateDialog(item, jira, fields, users, Last, knownNames) { TopMost = FindForm()?.TopMost ?? false })
         {
             if (dialog.ShowDialog(FindForm()) != DialogResult.OK) return;
             summary = dialog.Summary;
             values = dialog.Values;
+            description = JiraClient.TableDescription(jira, dialog.DescriptionRows);
             foreach (var (id, name) in dialog.UserNames) JiraPicks["@" + id] = name; // 다음에 이름으로 보이게
         }
 
@@ -818,7 +820,7 @@ internal sealed class SchedulePanel : Panel
         string key;
         try
         {
-            key = await JiraClient.CreateIssueAsync(jira, summary, JiraDescription(item), values);
+            key = await JiraClient.CreateIssueAsync(jira, summary, description, values);
         }
         catch (Exception ex)
         {
@@ -838,16 +840,6 @@ internal sealed class SchedulePanel : Panel
             st.Status = StepStatus.Done;
         Changed();
         _status.Text = $"Jira {key} 만들었어요 · 우클릭 → 'Jira {key} 열기'";
-    }
-
-    private static string JiraDescription(EvalItem item)
-    {
-        var b = new StringBuilder();
-        if (item.Customer.Length > 0) b.AppendLine("업체: " + item.Customer);
-        b.AppendLine("일정:");
-        foreach (var st in item.Steps)
-            b.AppendLine($"- {st.Name}  {st.Start:yyyy-MM-dd} ~ {st.End:yyyy-MM-dd}" + (st.Owner.Length > 0 ? $"  ({st.Owner})" : ""));
-        return b.ToString().TrimEnd();
     }
 
     private void OpenUrl(string url)

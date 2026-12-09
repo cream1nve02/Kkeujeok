@@ -149,7 +149,7 @@ internal static class JiraClient
     // ───────────────────────── 이슈 만들기 ─────────────────────────
 
     /// <summary>이슈를 만들고 키(ABC-123)를 돌려준다. values = 칸 id → Jira 값.</summary>
-    public static async Task<string> CreateIssueAsync(JiraSettings s, string summary, string description,
+    public static async Task<string> CreateIssueAsync(JiraSettings s, string summary, JsonNode description,
                                                       IDictionary<string, JsonNode> values, CancellationToken ct = default)
     {
         var fields = new JsonObject
@@ -158,8 +158,8 @@ internal static class JiraClient
             ["summary"] = summary,
             ["issuetype"] = new JsonObject { ["name"] = s.IssueType },
         };
-        if (description.Length > 0)
-            fields["description"] = Cloud(s) ? Adf(description) : description;
+        if (description != null)
+            fields["description"] = description;
         foreach (var (name, value) in s.ExtraFields) // profile.json 에 고정해 둔 값
             fields[name] = value?.DeepClone();
         foreach (var (name, value) in values)
@@ -194,6 +194,74 @@ internal static class JiraClient
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException($"Jira 가 거절했습니다 ({(int)response.StatusCode}). {ErrorText(body)}".Trim());
         return body.Length == 0 ? null : JsonNode.Parse(body);
+    }
+
+    /// <summary>설명 표의 한 줄: 항목 이름, 색(패널 종류: info·note·success·warning·error), 내용(줄마다 글머리표).</summary>
+    public sealed record DescriptionRow(string Label, string Panel, string Text);
+
+    /// <summary>
+    /// "항목 | 설명" 표로 된 설명. Cloud = 문서 형식(ADF) 표 + 색 패널, Server = 위키 표기 표.
+    /// </summary>
+    public static JsonNode TableDescription(JiraSettings s, IEnumerable<DescriptionRow> rows)
+    {
+        var list = rows.ToList();
+        static IEnumerable<string> Lines(string text) =>
+            text.Replace("\r\n", "\n").Split('\n').Select(l => l.Trim().TrimStart('-', '•', '·').Trim()).Where(l => l.Length > 0);
+
+        if (!Cloud(s))
+        {
+            var b = new System.Text.StringBuilder("||항목||설명||\n");
+            foreach (var r in list)
+                b.Append($"|*{r.Label}*|{string.Join("\n", Lines(r.Text).Select(l => "* " + l))} |\n");
+            return JsonValue.Create(b.ToString());
+        }
+
+        static JsonObject Text(string t, bool strong = false)
+        {
+            var node = new JsonObject { ["type"] = "text", ["text"] = t };
+            if (strong) node["marks"] = new JsonArray(new JsonObject { ["type"] = "strong" });
+            return node;
+        }
+        static JsonObject Para(params JsonNode[] content) =>
+            content.Length == 0 ? new JsonObject { ["type"] = "paragraph" }
+                                : new JsonObject { ["type"] = "paragraph", ["content"] = new JsonArray(content) };
+        static JsonObject Cell(string type, params JsonNode[] content) =>
+            new() { ["type"] = type, ["content"] = new JsonArray(content) };
+
+        var table = new JsonArray(new JsonObject
+        {
+            ["type"] = "tableRow",
+            ["content"] = new JsonArray(Cell("tableHeader", Para(Text("항목"))), Cell("tableHeader", Para(Text("설명")))),
+        });
+        foreach (var r in list)
+        {
+            var label = new JsonObject
+            {
+                ["type"] = "panel", ["attrs"] = new JsonObject { ["panelType"] = r.Panel },
+                ["content"] = new JsonArray(Para(Text(r.Label, strong: true))),
+            };
+            var lines = Lines(r.Text).ToList();
+            JsonNode body = lines.Count == 0
+                ? Para()
+                : new JsonObject
+                {
+                    ["type"] = "bulletList",
+                    ["content"] = new JsonArray(lines.Select(l => (JsonNode)new JsonObject
+                    {
+                        ["type"] = "listItem", ["content"] = new JsonArray(Para(Text(l))),
+                    }).ToArray()),
+                };
+            table.Add(new JsonObject { ["type"] = "tableRow", ["content"] = new JsonArray(Cell("tableCell", label), Cell("tableCell", body)) });
+        }
+        return new JsonObject
+        {
+            ["type"] = "doc", ["version"] = 1,
+            ["content"] = new JsonArray(new JsonObject
+            {
+                ["type"] = "table", ["attrs"] = new JsonObject { ["isNumberColumnEnabled"] = false, ["layout"] = "default" },
+                ["content"] = table,
+            }),
+        };
     }
 
     /// <summary>Jira Cloud 문서 형식 (Atlassian Document Format): 줄마다 문단 하나.</summary>
