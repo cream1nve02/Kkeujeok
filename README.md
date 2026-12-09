@@ -9,6 +9,9 @@
 - **회의록**: 녹음 → 이 PC에서 받아쓰기(Whisper) → Claude로 요약·결정 사항·할 일 정리
 - **월간보고**: 고른 할 일로 "전월 업무 / 금월 계획" 초안 작성
 - **클립**: 복사한 글 기록
+- **찾기** (Ctrl+F): 할 일 · 일정 · 메모 · 회의록을 한꺼번에 검색, 업체 이름으로 찾으면 그 업체 모아보기
+- **아침 알림**: 정한 시각에 하루 한 번 마감 지남 · 오늘 마감 · 오늘 시작 · 지연 단계 알림
+- **Jira**: 일정에서 바로 Jira 이슈 만들기 (선택)
 
 C# WinForms, .NET 10. 데이터는 모두 이 PC(`%APPDATA%\Kkeujeok`)에만 저장됩니다.
 
@@ -45,6 +48,12 @@ Windows 시작할 때 켜려면 `Kkeujeok.exe` 바로가기를 `shell:startup` �
 - **단계 ↔ 할 일 연결**: 단계 시작일이 되면 "이름 · 단계"가 할 일로 올라옴(마감 = 단계 종료일). 어느 쪽에서 완료해도 양쪽에 반영
 - **업체 자동완성**: 한 번 쓴 업체는 기억. 업체 칸이나 입력칸의 `[` 뒤에서 `ㄱ`처럼 초성만 쳐도 후보가 뜸 (↑↓ · Enter, 후보 우클릭 = 기억에서 빼기)
 - [주간]/[월간] 배율, 오늘 줄은 빨간 선
+- **마무리 기록**: 일정을 끝내면 원인·조치(이슈) 또는 결과를 한 줄씩 남김. Item 칸에 마우스를 올리면 보이고, 찾기와 월간보고에 쓰임 (우클릭 → "마무리 기록 고치기…")
+- **업체 모아보기**: 우클릭 → "'업체' 모아보기" = 그 업체의 일정 · 할 일 · 메모 · 회의록
+- **Jira 이슈 만들기**: 우클릭 → "Jira 이슈 만들기…". 만들면 이슈 키가 붙고, 이름에 `Jira`가 든 단계는 완료로. 이후 우클릭 → "Jira 키 열기"
+
+### 찾기 (Ctrl+F, 위쪽 돋보기)
+- 띄어쓰기로 나눈 낱말이 모두 든 것을 최신순으로. 결과를 두 번 누르거나 Enter = 그 자리로 이동 (할 일·메모 줄 선택, 일정표 줄, 회의록 창)
 
 ### 회의록 (녹음 → 받아쓰기 → AI 정리)
 1. **Ctrl+R** 로 녹음 시작: 마이크 + PC 소리(화상회의 상대방)를 함께 녹음
@@ -95,6 +104,12 @@ Windows 시작할 때 켜려면 `Kkeujeok.exe` 바로가기를 `shell:startup` �
 | `ReportRole` | 월간보고 AI에게 알려 줄 내 소개 |
 | `ReportCategories` | 월간보고 분류(▷ 제목)와 분류 기준 |
 | `ReportExample` | 보고 형식 예시 (비우면 분류 이름으로 기본 예시) |
+| `BriefingTime` | 아침 알림 시각 (`"09:00"`). 비우면 끔. 그 시각 이후 처음 켜져 있을 때 하루 한 번 |
+| `Jira.BaseUrl` | Jira 주소 (예: `https://your-site.atlassian.net`). 비우면 Jira 기능 꺼짐 |
+| `Jira.Email` | Jira Cloud 로그인 이메일. 비우면 Server/Data Center 개인 액세스 토큰으로 봄 |
+| `Jira.ProjectKey` / `Jira.IssueType` | 이슈를 만들 프로젝트 키 / 이슈 유형 이름 (기본 `Task`) |
+
+Jira 토큰은 파일에 적지 않고 **사용자 환경 변수 `JIRA_API_TOKEN`** 으로 넣습니다 (Windows 검색 → "계정의 환경 변수 편집").
 
 ## AI 기능 (Claude API)
 
@@ -115,6 +130,7 @@ ant auth login        # Anthropic CLI 로그인 (또는 ANTHROPIC_API_KEY 환경
 | Ctrl+1 ~ 4 | 할 일 / 메모 / 회의록 / 클립 탭 |
 | Ctrl+5 | 일정 입력칸 |
 | Ctrl+N | 현재 탭 입력칸으로 |
+| Ctrl+F | 찾기 |
 | Ctrl+R | 회의 녹음 시작 / 끝내기 |
 | Ctrl + `+` / `-` / `0`, Ctrl+휠 | 글씨 크기 |
 | Space · 체크박스 | 완료 전환 |
@@ -131,7 +147,7 @@ ant auth login        # Anthropic CLI 로그인 (또는 ANTHROPIC_API_KEY 환경
 | 경로 (`%APPDATA%\Kkeujeok\`) | 내용 |
 |---|---|
 | `data.json` (+ `.bak`) | 할 일 · 메모 · 일정 · 클립 · 설정. 깨지면 백업에서 복구 |
-| `profile.json` | 일정 유형 · 월간보고 형식 |
+| `profile.json` | 일정 유형 · 월간보고 형식 · 알림 시각 · Jira 연결 |
 | `meetings\<날짜-시각>\` | 녹음(`audio.wav`), 받아쓰기, 회의록 |
 | `reports\` | 월간보고 초안 |
 | `models\` | Whisper 모델 |
@@ -142,7 +158,7 @@ ant auth login        # Anthropic CLI 로그인 (또는 ANTHROPIC_API_KEY 환경
 - `Storage/` JSON 저장/불러오기
 - `Audio/` 녹음 (NAudio WASAPI 마이크 + 루프백)
 - `Transcription/` Whisper.net 받아쓰기
-- `Ai/` 회의록 정리, 월간보고 (Anthropic C# SDK)
+- `Ai/` 회의록 정리, 월간보고 (Anthropic C# SDK), Jira REST
 - `UI/` 화면 (WinForms, 다크 테마)
 - `Native/` Win32 (전역 단축키, 가장자리 고정, 클립보드)
 

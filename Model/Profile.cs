@@ -52,6 +52,25 @@ public sealed class ReportCategory
     public ReportCategory(string name, string description) { Name = name; Description = description; }
 }
 
+/// <summary>Jira 연결. 토큰은 이 파일에 적지 않고 JIRA_API_TOKEN 환경 변수로.</summary>
+public sealed class JiraSettings
+{
+    /// <summary>예: https://회사.atlassian.net (비우면 Jira 기능을 쓰지 않음)</summary>
+    public string BaseUrl { get; set; } = "";
+
+    /// <summary>Jira Cloud 로그인 이메일. 비우면 서버/데이터센터용 개인 토큰(PAT)으로 본다.</summary>
+    public string Email { get; set; } = "";
+
+    /// <summary>이슈를 만들 프로젝트 키 (예: ABC).</summary>
+    public string ProjectKey { get; set; } = "";
+
+    /// <summary>이슈 유형 이름 (예: Task, Bug, 작업).</summary>
+    public string IssueType { get; set; } = "Task";
+
+    [JsonIgnore]
+    public bool IsConfigured => BaseUrl.Trim().Length > 0 && ProjectKey.Trim().Length > 0;
+}
+
 /// <summary>
 /// 사람마다 다른 설정: 일정 유형, 월간보고 분류·말투. %APPDATA%\Kkeujeok\profile.json 을 고쳐 바꾼다.
 /// 파일이 없으면 기본값으로 만든다.
@@ -61,7 +80,8 @@ public sealed class Profile
     [JsonPropertyName("_도움말")]
     public string Help { get; set; } =
         "이 파일을 고치고 Kkeujeok 을 다시 켜면 적용됩니다. Templates = 일정 유형(단계 이름·일수), " +
-        "ReportRole = 월간보고를 쓰는 사람 소개, ReportCategories = 월간보고 분류, ReportExample = 보고 형식 예시(비우면 기본).";
+        "ReportRole = 월간보고를 쓰는 사람 소개, ReportCategories = 월간보고 분류, ReportExample = 보고 형식 예시(비우면 기본), " +
+        "BriefingTime = 아침 알림 시각(비우면 끔), Jira = 이슈 만들기 연결(토큰은 JIRA_API_TOKEN 환경 변수).";
 
     public List<EvalTemplate> Templates { get; set; } = new();
 
@@ -72,6 +92,15 @@ public sealed class Profile
 
     /// <summary>월간보고 출력 형식 예시. 비우면 분류 이름으로 기본 예시를 만든다.</summary>
     public string ReportExample { get; set; } = "";
+
+    /// <summary>아침 알림 시각 "HH:mm". 비우면 끈다.</summary>
+    public string BriefingTime { get; set; } = "09:00";
+
+    public JiraSettings Jira { get; set; } = new();
+
+    /// <summary>오늘의 알림 시각. 비었거나 잘못 적었으면 null.</summary>
+    [JsonIgnore]
+    public TimeSpan? Briefing => TimeSpan.TryParse(BriefingTime, out var t) && t >= TimeSpan.Zero && t < TimeSpan.FromDays(1) ? t : null;
 
     // ───────────────────────── 기본값 ─────────────────────────
 
@@ -135,8 +164,16 @@ public sealed class Profile
                 File.WriteAllText(FilePath, JsonSerializer.Serialize(Current, JsonOptions));
                 return null;
             }
-            var loaded = JsonSerializer.Deserialize<Profile>(File.ReadAllText(FilePath), JsonOptions) ?? CreateDefault();
+            string raw = File.ReadAllText(FilePath);
+            var loaded = JsonSerializer.Deserialize<Profile>(raw, JsonOptions) ?? CreateDefault();
             Current = Normalize(loaded);
+            if (!raw.Contains("\"Jira\""))
+            {
+                // 예전 파일: 새 설정 칸(알림 시각, Jira)을 보이게 다시 쓴다. 기존 값은 그대로.
+                Current.Help = new Profile().Help;
+                File.Copy(FilePath, FilePath + ".bak", overwrite: true);
+                File.WriteAllText(FilePath, JsonSerializer.Serialize(Current, JsonOptions));
+            }
             return null;
         }
         catch (Exception ex)
@@ -165,6 +202,12 @@ public sealed class Profile
         if (p.ReportCategories.Count == 0) p.ReportCategories = defaults.ReportCategories;
         p.ReportRole ??= "";
         p.ReportExample ??= "";
+        p.BriefingTime ??= "";
+        p.Jira ??= new();
+        p.Jira.BaseUrl = (p.Jira.BaseUrl ?? "").Trim().TrimEnd('/');
+        p.Jira.Email = (p.Jira.Email ?? "").Trim();
+        p.Jira.ProjectKey = (p.Jira.ProjectKey ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(p.Jira.IssueType)) p.Jira.IssueType = "Task";
         return p;
     }
 }

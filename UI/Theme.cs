@@ -96,6 +96,7 @@ internal static class Glyph
     public const string Fill = ""; // FullScreen
     public const string Brightness = "";
     public const string FontSize = ""; // FontSize
+    public const string Search = "";
 }
 
 /// <summary>어두운 우클릭 메뉴.</summary>

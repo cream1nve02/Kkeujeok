@@ -69,6 +69,9 @@ public sealed class WindowSettings
     public double Opacity { get; set; } = 1.0;
     public int ActiveTab { get; set; }
 
+    /// <summary>아침 알림을 마지막으로 띄운 날 (하루 한 번).</summary>
+    public DateTime? LastBriefing { get; set; }
+
     /// <summary>본문 글씨 배율 (1 = 기본).</summary>
     public double TextScale { get; set; } = 1.0;
 }
@@ -118,6 +121,9 @@ public sealed class DashData
         {
             e.Name ??= "";
             e.Customer ??= "";
+            e.Cause ??= "";
+            e.Fix ??= "";
+            e.JiraKey ??= "";
             if (string.IsNullOrEmpty(e.Kind)) e.Kind = e.IsTest ? e.GuessKind() : "";
             e.Steps ??= new();
             e.Steps.RemoveAll(st => st == null);

@@ -70,6 +70,33 @@ public sealed class EvalItem
     /// <summary>종류 (유형의 Kind). 표의 종류 칸에서 직접 고칠 수 있다.</summary>
     public string Kind { get; set; } = "";
 
+    /// <summary>마무리 기록: 원인 (이슈일 때).</summary>
+    public string Cause { get; set; } = "";
+
+    /// <summary>마무리 기록: 조치·결과.</summary>
+    public string Fix { get; set; } = "";
+
+    /// <summary>연결된 Jira 이슈 키 (예: ABC-123). 없으면 빈 문자열.</summary>
+    public string JiraKey { get; set; } = "";
+
+    [JsonIgnore]
+    public bool IsIssue => Kind.Contains("이슈") || Kind.Contains("issue", StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public bool HasRecord => Cause.Length > 0 || Fix.Length > 0;
+
+    /// <summary>"원인: … / 조치: …" 한 줄.</summary>
+    [JsonIgnore]
+    public string RecordText => string.Join(" / ", new[]
+    {
+        Cause.Length > 0 ? "원인: " + Cause : "",
+        Fix.Length > 0 ? (IsIssue ? "조치: " : "결과: ") + Fix : "",
+    }.Where(s => s.Length > 0));
+
+    /// <summary>"[업체] 이름"</summary>
+    [JsonIgnore]
+    public string FullName => Customer.Length > 0 ? $"[{Customer}] {Name}" : Name;
+
     /// <summary>예전 데이터처럼 종류가 비었으면 첫 단계 이름이 같은 유형의 종류로 짐작.</summary>
     public string GuessKind()
     {

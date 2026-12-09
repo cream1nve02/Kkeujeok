@@ -380,7 +380,7 @@ internal sealed class MeetingsPanel : Panel
         }
     }
 
-    private void OpenNotes(Meeting m)
+    public void OpenNotes(Meeting m)
     {
         MeetingNotes notes;
         try { notes = _pipeline.LoadNotes(m); }

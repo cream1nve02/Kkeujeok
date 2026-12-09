@@ -163,10 +163,11 @@ internal sealed class MainForm : Form, IMessageFilter
         _opacityButton = UiFactory.IconButton(Glyph.Brightness, Theme.Background, _tips, "투명도", (_, _) => CycleOpacity());
         _dockButton = UiFactory.IconButton(Glyph.DockRight, Theme.Background, _tips, "자리 고정", (_, _) => ToggleReserve());
         _pinButton = UiFactory.IconButton(Glyph.Pin, Theme.Background, _tips, "항상 위", (_, _) => ToggleTopMost());
+        var searchButton = UiFactory.IconButton(Glyph.Search, Theme.Background, _tips, "찾기 · 할 일·일정·메모·회의록 (Ctrl+F)", (_, _) => OpenSearch(null));
         _fontButton = UiFactory.IconButton(Glyph.FontSize, Theme.Background, _tips, "글씨 크기",
                                            (_, _) => _fontMenu.Show(_fontButton, 0, _fontButton.Height));
         BuildFontMenu();
-        buttons.Controls.AddRange(new Control[] { _fontButton, _opacityButton, _dockButton, _pinButton });
+        buttons.Controls.AddRange(new Control[] { searchButton, _fontButton, _opacityButton, _dockButton, _pinButton });
 
         // 한 줄: [마감 요약 ........ 버튼들]  (시계·날짜는 작업표시줄에 있으니 생략)
         _dateLabel = new Label
@@ -332,7 +333,80 @@ internal sealed class MainForm : Form, IMessageFilter
                                                var (body, due) = DueParser.Parse(text, DateTime.Today); // "… ~12/9" 는 마감으로
                                                _todoList.AddItems(new[] { new TaskItem { Text = body, DueDate = due } });
                                            });
+        _schedulePanel.CustomerViewRequested += name => OpenSearch(name);
         return _schedulePanel;
+    }
+
+    // ───────────────────────── 찾기 ─────────────────────────
+
+    private SearchForm _searchForm;
+
+    /// <summary>찾기 창. query 가 있으면 바로 찾는다 (업체 모아보기).</summary>
+    private void OpenSearch(string query)
+    {
+        SaveNow();
+        if (_searchForm == null || _searchForm.IsDisposed)
+        {
+            _searchForm = new SearchForm(_data, _pipeline.LoadNotes, OpenHit) { TopMost = TopMost };
+            _searchForm.Show(this);
+        }
+        _searchForm.Activate();
+        if (query != null) _searchForm.Search(query);
+    }
+
+    /// <summary>찾은 것으로 간다: 할 일·메모는 그 탭에서 줄을 고르고, 일정은 일정표에서, 회의록은 회의록 창.</summary>
+    private void OpenHit(SearchHit hit)
+    {
+        switch (hit.Target)
+        {
+            case TaskItem t:
+                SwitchTab(0);
+                _todoList.Reveal(t);
+                Activate();
+                break;
+            case EvalItem e:
+                Activate();
+                _schedulePanel.Reveal(e);
+                break;
+            case Meeting m:
+                SwitchTab(2);
+                _meetingsPanel.OpenNotes(m);
+                break;
+            case string line:
+                SwitchTab(1);
+                Activate();
+                int at = _memoBox.Text.IndexOf(line, StringComparison.Ordinal);
+                if (at >= 0)
+                {
+                    _memoBox.Select(at, line.Length);
+                    _memoBox.ScrollToCaret();
+                }
+                break;
+        }
+    }
+
+    // ───────────────────────── 아침 알림 ─────────────────────────
+
+    private NotifyIcon _notifyIcon;
+
+    /// <summary>profile.json 의 BriefingTime 이 지나면 하루 한 번: 마감·지연·오늘 시작하는 일.</summary>
+    private void MaybeBrief(DateTime now)
+    {
+        if (!_layoutReady || Profile.Current.Briefing is not TimeSpan at) return;
+        if (_data.Window.LastBriefing?.Date == now.Date || now.TimeOfDay < at) return;
+        _data.Window.LastBriefing = now.Date;
+        ScheduleSave();
+
+        var (title, text) = Briefing.Build(_data, now.Date);
+        if (text.Length == 0) return;
+        if (_notifyIcon == null)
+        {
+            _notifyIcon = new NotifyIcon { Icon = Icon, Text = Program.WindowTitle };
+            _notifyIcon.BalloonTipClicked += (_, _) => SummonFromHotkey();
+            _notifyIcon.Click += (_, _) => SummonFromHotkey();
+        }
+        _notifyIcon.Visible = true;
+        _notifyIcon.ShowBalloonTip(10000, title, text, ToolTipIcon.None);
     }
 
     private Control BuildClipboardPage()
@@ -429,6 +503,7 @@ internal sealed class MainForm : Form, IMessageFilter
         if (overdue > 0) parts.Add($"마감 지남 {overdue}");
         _dateLabel.Text = parts.Count > 0 ? string.Join("  ·  ", parts) : "마감 없음";
         _dateLabel.ForeColor = overdue > 0 ? Theme.Danger : dueToday > 0 ? Theme.Warn : Theme.TextDim;
+        MaybeBrief(now);
     }
 
     // ───────────────────────── 저장 ─────────────────────────
@@ -497,6 +572,7 @@ internal sealed class MainForm : Form, IMessageFilter
                 _ = _meetingsPanel.ToggleRecordingAsync();
                 return true;
             case Keys.Control | Keys.N: FocusActiveInput(); return true;
+            case Keys.Control | Keys.F: OpenSearch(null); return true;
             case Keys.Control | Keys.Oemplus:
             case Keys.Control | Keys.Shift | Keys.Oemplus:
             case Keys.Control | Keys.Add:
@@ -848,6 +924,7 @@ internal sealed class MainForm : Form, IMessageFilter
             _fontMenu.Dispose();
             _saveTimer.Dispose();
             _clockTimer.Dispose();
+            _notifyIcon?.Dispose();
             _tips.Dispose();
         }
         base.Dispose(disposing);

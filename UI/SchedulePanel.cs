@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Kkeujeok.Ai;
 using Kkeujeok.Model;
 
 namespace Kkeujeok.UI;
@@ -33,6 +34,9 @@ internal sealed class SchedulePanel : Panel
     private readonly Label _emptyLabel;
     private readonly ContextMenuStrip _menu = new();
     private readonly CheckBox _showFinished;
+
+    /// <summary>우클릭 → 업체 모아보기 (업체 이름으로 찾기 창).</summary>
+    public event Action<string> CustomerViewRequested;
 
     private DateTime _rangeStart; // 간트 첫날 (일요일)
     private int _rangeDays;
@@ -338,7 +342,12 @@ internal sealed class SchedulePanel : Panel
                 row.Cells["Customer"].ReadOnly = i != 0;
                 row.Cells["Kind"].Style.ForeColor = KindColor(item.Kind);
                 row.Cells["Status"].Style.ForeColor = StatusColor(st.StatusText(today));
-                if (i == 0) row.Cells["Item"].Style.Font = Theme.ContentHeading;
+                if (i == 0)
+                {
+                    row.Cells["Item"].Style.Font = Theme.ContentHeading;
+                    row.Cells["Item"].ToolTipText = ItemTip(item);
+                    if (item.JiraKey.Length > 0) row.Cells["Kind"].ToolTipText = "Jira " + item.JiraKey;
+                }
             }
             if (item.Steps.Count == 0 && item.IsTest)
             {
@@ -387,6 +396,16 @@ internal sealed class SchedulePanel : Panel
     }
 
     private static string Short(DateTime d) => d.ToString("M'/'d");
+
+    /// <summary>Item 칸 툴팁: 마무리 기록, Jira 키.</summary>
+    private static string ItemTip(EvalItem item)
+    {
+        var lines = new List<string>();
+        if (item.Cause.Length > 0) lines.Add("원인: " + item.Cause);
+        if (item.Fix.Length > 0) lines.Add((item.IsIssue ? "조치: " : "결과: ") + item.Fix);
+        if (item.JiraKey.Length > 0) lines.Add("Jira " + item.JiraKey);
+        return string.Join("\n", lines);
+    }
 
     private static Color StatusColor(string status) => status switch
     {
@@ -505,8 +524,38 @@ internal sealed class SchedulePanel : Panel
 
     private void SetStatus(EvalStep step, StepStatus status)
     {
+        var item = _items.FirstOrDefault(i => i.Steps.Contains(step));
+        bool wasFinished = item?.IsFinished == true;
         step.Status = status;
         Changed();
+        // 마지막 단계를 끝내 일정이 끝났으면 마무리 기록
+        if (item is { IsTest: true, IsFinished: true } && !wasFinished && !item.HasRecord) AskRecord(item);
+    }
+
+    /// <summary>마무리 기록 받기 (원인·조치 또는 결과). 건너뛰면 그대로.</summary>
+    private void AskRecord(EvalItem item)
+    {
+        using var dialog = new WrapUpDialog(item) { TopMost = FindForm()?.TopMost ?? false };
+        if (dialog.ShowDialog(FindForm()) != DialogResult.OK) return;
+        item.Cause = item.IsIssue ? dialog.Cause : item.Cause;
+        item.Fix = dialog.Fix;
+        Changed();
+        if (item.HasRecord) _status.Text = "마무리 기록을 남겼어요 · Ctrl+F 로 찾을 수 있어요";
+    }
+
+    /// <summary>찾기 창에서 고른 일정으로 간다 (끝난 일정이면 '끝난 일도 보기'를 켠다).</summary>
+    public void Reveal(EvalItem item)
+    {
+        if (!ShouldShow(item)) _showFinished.Checked = true; // Rebuild 됨
+        else Rebuild();
+        foreach (DataGridViewRow row in _grid.Rows)
+        {
+            if (TagOf(row).Item != item) continue;
+            _grid.CurrentCell = row.Cells["Item"];
+            if (!row.Displayed) _grid.FirstDisplayedScrollingRowIndex = row.Index;
+            break;
+        }
+        _grid.Focus();
     }
 
     private void Changed()
@@ -680,12 +729,84 @@ internal sealed class SchedulePanel : Panel
             bool reopen = item.IsFinished;
             foreach (var s in item.Steps) s.Status = reopen ? StepStatus.Auto : StepStatus.Done;
             Changed();
+            if (!reopen) AskRecord(item);
         });
+        Add(item.HasRecord ? "마무리 기록 고치기…" : "마무리 기록 남기기…", () => AskRecord(item));
+        if (item.Customer.Length > 0)
+            Add($"'{item.Customer}' 모아보기", () => CustomerViewRequested?.Invoke(item.Customer));
+        if (item.JiraKey.Length > 0)
+            Add($"Jira {item.JiraKey} 열기", () => OpenUrl(JiraClient.IssueUrl(Profile.Current.Jira, item.JiraKey)));
+        else
+            Add("Jira 이슈 만들기…", () => CreateJiraIssue(item));
+        _menu.Items.Add(new ToolStripSeparator());
         Add("이 일정 엑셀로 복사", () => CopyForExcel(new List<EvalItem> { item }));
         Add("일정 삭제", () => { if (Confirm($"'{item.Name}' 일정을 모두 지울까요?")) { _items.Remove(item); Changed(); } });
         foreach (ToolStripItem i in _menu.Items) i.ForeColor = Theme.Text;
 
         void Add(string text, Action action) => _menu.Items.Add(text, null, (_, _) => action());
+    }
+
+    // ───────────────────────── Jira ─────────────────────────
+
+    private async void CreateJiraIssue(EvalItem item)
+    {
+        var jira = Profile.Current.Jira;
+        if (!jira.IsConfigured)
+        {
+            MessageBox.Show(FindForm(),
+                "profile.json 의 \"Jira\" 칸에 주소(BaseUrl)와 프로젝트 키(ProjectKey)를 적고 Kkeujeok 을 다시 켜 주세요.\n" +
+                "Jira Cloud 면 Email 에 로그인 이메일도 적습니다.\n\n확인을 누르면 profile.json 을 엽니다.",
+                Program.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            try { System.Diagnostics.Process.Start("notepad.exe", $"\"{Profile.FilePath}\""); } catch { /* 메모장이 없으면 그냥 둔다 */ }
+            return;
+        }
+        if (JiraClient.Token.Length == 0)
+        {
+            MessageBox.Show(FindForm(),
+                $"Jira 토큰이 없습니다. 토큰은 파일에 적지 않고 {JiraClient.TokenVariable} 사용자 환경 변수로 넣습니다.\n\n" +
+                "1. 토큰 만들기: Jira Cloud = id.atlassian.com → 보안 → API 토큰 / Server = 프로필 → 개인 액세스 토큰\n" +
+                "2. Windows 검색 → '계정의 환경 변수 편집' → 새로 만들기\n" +
+                $"   이름 {JiraClient.TokenVariable}, 값 = 만든 토큰\n" +
+                "3. 다시 [Jira 이슈 만들기]",
+                Program.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (!Confirm($"Jira {jira.ProjectKey} 프로젝트에 이슈를 만들까요?\n\n제목: {item.FullName}")) return;
+
+        _status.Text = "Jira 이슈 만드는 중…";
+        string key;
+        try
+        {
+            key = await JiraClient.CreateIssueAsync(jira, item.FullName, JiraDescription(item));
+        }
+        catch (Exception ex)
+        {
+            _status.Text = "Jira 이슈를 만들지 못했어요";
+            MessageBox.Show(FindForm(), ex.Message, Program.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        item.JiraKey = key;
+        // "Jira 이슈 등록" 같은 단계는 끝난 걸로
+        foreach (var st in item.Steps.Where(st => st.Name.Contains("jira", StringComparison.OrdinalIgnoreCase)))
+            st.Status = StepStatus.Done;
+        Changed();
+        _status.Text = $"Jira {key} 만들었어요 · 우클릭 → 'Jira {key} 열기'";
+    }
+
+    private static string JiraDescription(EvalItem item)
+    {
+        var b = new StringBuilder();
+        if (item.Customer.Length > 0) b.AppendLine("업체: " + item.Customer);
+        b.AppendLine("일정:");
+        foreach (var st in item.Steps)
+            b.AppendLine($"- {st.Name}  {st.Start:yyyy-MM-dd} ~ {st.End:yyyy-MM-dd}" + (st.Owner.Length > 0 ? $"  ({st.Owner})" : ""));
+        return b.ToString().TrimEnd();
+    }
+
+    private void OpenUrl(string url)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Exception ex) { MessageBox.Show(FindForm(), ex.Message, Program.WindowTitle); }
     }
 
     private void InsertStep(EvalItem item, int index)

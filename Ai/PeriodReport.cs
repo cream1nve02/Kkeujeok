@@ -15,7 +15,6 @@ internal abstract class PeriodReport
 {
     private const string ModelId = "claude-opus-5-5";
     protected static readonly CultureInfo Korean = new("ko-KR");
-    private static readonly Regex MemoHeader = new(@"^◆ (\d{1,2})월 (\d{1,2})일");
 
     protected PeriodReport(DateTime start, DateTime end)
     {
@@ -71,7 +70,7 @@ internal abstract class PeriodReport
         s.Open.AddRange(data.Todos.Where(t => !t.Done)
                                   .OrderBy(t => t.DueDate ?? DateTime.MaxValue)
                                   .ThenBy(t => t.CreatedAt));
-        s.Memo.AddRange(MemoByDay(data.Memo).Where(m => InPeriod(m.Day)));
+        s.Memo.AddRange(MemoDays.Split(data.Memo).Where(m => m.Day is DateTime d && InPeriod(d)).Select(m => (m.Day.Value, m.Lines)));
 
         foreach (var m in data.Meetings.Where(m => m.Status == MeetingStatus.Done && InPeriod(m.StartedAt))
                                        .OrderBy(m => m.StartedAt))
@@ -83,39 +82,18 @@ internal abstract class PeriodReport
 
         var today = DateTime.Today;
         foreach (var e in data.Evaluations)
-            foreach (var st in e.Steps.Where(st => st.Start < End && st.End >= Start))
-                s.Schedule.Add($"- {e.Name} / {st.Name} / {st.Start:yyyy-MM-dd} ~ {st.End:yyyy-MM-dd} / {st.StatusText(today)}"
-                               + (st.Owner.Length > 0 ? $" / 담당 {st.Owner}" : ""));
-        return s;
-    }
-
-    /// <summary>메모를 "◆ 12월 8일 화요일" 머리줄 기준으로 날짜별로 나눈다 (머리줄 앞 내용은 날짜를 몰라 뺀다).</summary>
-    private static IEnumerable<(DateTime Day, List<string> Lines)> MemoByDay(string memo)
-    {
-        var today = DateTime.Today;
-        DateTime? day = null;
-        var lines = new List<string>();
-
-        foreach (string raw in (memo ?? "").Replace("\r\n", "\n").Split('\n'))
         {
-            string line = raw.TrimEnd();
-            var header = MemoHeader.Match(line);
-            if (header.Success)
+            string name = e.Customer.Length > 0 ? $"[{e.Customer}] {e.Name}" : e.Name;
+            bool any = false;
+            foreach (var st in e.Steps.Where(st => st.Start < End && st.End >= Start))
             {
-                if (day.HasValue && lines.Count > 0) yield return (day.Value, lines);
-                int month = int.Parse(header.Groups[1].Value), date = int.Parse(header.Groups[2].Value);
-                day = SafeDate(today.Year, month, date);
-                if (day > today.AddDays(1)) day = SafeDate(today.Year - 1, month, date); // 연말→연초 넘어간 메모
-                lines = new List<string>();
-                continue;
+                any = true;
+                s.Schedule.Add($"- {name} / {st.Name} / {st.Start:yyyy-MM-dd} ~ {st.End:yyyy-MM-dd} / {st.StatusText(today)}"
+                               + (st.Owner.Length > 0 ? $" / 담당 {st.Owner}" : ""));
             }
-            if (line.Length == 0 || line.All(c => c == '─' || c == '-')) continue; // 빈 줄, 구분선
-            lines.Add(line);
+            if (any && e.HasRecord) s.Schedule.Add($"  · {name} 마무리 기록: {e.RecordText}");
         }
-        if (day.HasValue && lines.Count > 0) yield return (day.Value, lines);
-
-        static DateTime? SafeDate(int y, int m, int d) =>
-            m is >= 1 and <= 12 && d >= 1 && d <= DateTime.DaysInMonth(y, m) ? new DateTime(y, m, d) : null;
+        return s;
     }
 
     // ───────────────────────── AI 초안 ─────────────────────────

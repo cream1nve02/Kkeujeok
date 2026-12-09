@@ -362,6 +362,17 @@ internal sealed class TaskListBox : ListBox
         if (index >= 0) SelectedIndex = index;
     }
 
+    /// <summary>찾기 창에서 고른 할 일: 접힌 날짜면 펼치고 그 줄을 고른다.</summary>
+    public void Reveal(TaskItem item)
+    {
+        if (item.Done && !IsExpanded(item.DoneDay)) ToggleDay(item.DoneDay);
+        int index = RowIndexOf(item);
+        if (index < 0) return;
+        SelectedIndex = index;
+        ScrollIntoView(index);
+        Focus();
+    }
+
     private void ScrollIntoView(int index)
     {
         if (index < 0 || index >= Items.Count) return;
