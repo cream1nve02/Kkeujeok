@@ -121,6 +121,20 @@ internal static class JiraClient
         return result;
     }
 
+    /// <summary>이름·이메일로 사람 찾기 (회사 계정만, 최대 20명).</summary>
+    public static async Task<List<JiraUser>> SearchUsersAsync(JiraSettings s, string query, CancellationToken ct = default)
+    {
+        string q = Uri.EscapeDataString(query.Trim());
+        var body = await GetAsync(s, Cloud(s) ? $"/rest/api/3/user/search?query={q}&maxResults=20"
+                                              : $"/rest/api/2/user/search?username={q}&maxResults=20", ct);
+        return (body as JsonArray ?? new JsonArray())
+            .Where(u => u?["active"]?.GetValue<bool>() != false
+                        && (u?["accountType"] == null || u["accountType"]!.GetValue<string>() == "atlassian")) // 앱·봇 계정 빼기
+            .Select(u => new JiraUser(UserIdOf(u), u?["displayName"]?.GetValue<string>() ?? UserIdOf(u)))
+            .Where(u => u.Id.Length > 0)
+            .ToList();
+    }
+
     /// <summary>사람 값: Cloud = {accountId}, Server = {name}.</summary>
     public static JsonObject UserValue(JiraSettings s, string id) =>
         Cloud(s) ? new JsonObject { ["accountId"] = id } : new JsonObject { ["name"] = id };

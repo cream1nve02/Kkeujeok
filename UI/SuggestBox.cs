@@ -24,6 +24,7 @@ internal sealed class SuggestBox : ListBox
         DrawMode = DrawMode.OwnerDrawFixed;
         IntegralHeight = false;
         TabStop = false;
+        Theme.UseDarkScrollBars(this);
     }
 
     public bool IsOpen => Visible && Items.Count > 0;

@@ -805,11 +805,13 @@ internal sealed class SchedulePanel : Panel
 
         string summary;
         Dictionary<string, JsonNode> values;
-        using (var dialog = new JiraCreateDialog(item, jira, fields, users, Last) { TopMost = FindForm()?.TopMost ?? false })
+        var knownNames = JiraPicks.Where(kv => kv.Key.StartsWith('@')).ToDictionary(kv => kv.Key[1..], kv => kv.Value);
+        using (var dialog = new JiraCreateDialog(item, jira, fields, users, Last, knownNames) { TopMost = FindForm()?.TopMost ?? false })
         {
             if (dialog.ShowDialog(FindForm()) != DialogResult.OK) return;
             summary = dialog.Summary;
             values = dialog.Values;
+            foreach (var (id, name) in dialog.UserNames) JiraPicks["@" + id] = name; // 다음에 이름으로 보이게
         }
 
         _status.Text = "Jira 이슈 만드는 중…";

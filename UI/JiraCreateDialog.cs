@@ -20,12 +20,18 @@ internal sealed class JiraCreateDialog : Form
     private readonly TextBox _summary;
     private readonly List<(JiraClient.Field Field, Control Input, List<JiraClient.JiraUser> Users)> _inputs = new();
     private readonly ToolTip _tips = new();
+    private readonly SuggestBox _suggest = new();
+    private readonly IReadOnlyDictionary<string, string> _knownNames;
+    private UserBox _activeUserBox;
 
     /// <param name="last">칸 id → 지난번에 넣은 값 (없으면 null)</param>
     public JiraCreateDialog(EvalItem item, JiraSettings jira, List<JiraClient.Field> fields,
-                            Dictionary<string, List<JiraClient.JiraUser>> users, Func<string, JsonNode> last)
+                            Dictionary<string, List<JiraClient.JiraUser>> users, Func<string, JsonNode> last,
+                            IReadOnlyDictionary<string, string> knownNames)
     {
         _jira = jira;
+        _knownNames = knownNames;
+        _suggest.Picked += name => _activeUserBox?.Accept(name);
         AutoScaleDimensions = new SizeF(96f, 96f);
         AutoScaleMode = AutoScaleMode.Dpi;
         Text = $"Jira 이슈 만들기 · {jira.ProjectKey} / {jira.IssueType}";
@@ -65,6 +71,8 @@ internal sealed class JiraCreateDialog : Form
         var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Surface, Padding = new Padding(16, 4, 16, 4) };
         UiFactory.AddDocked(body, rows.ToArray());
         Theme.UseDarkScrollBars(body);
+        body.Scroll += (_, _) => _suggest.Close(); // 목록이 칸에서 떨어져 떠 있지 않게
+        body.MouseWheel += (_, _) => _suggest.Close();
 
         var ok = Button("만들기", Theme.Accent);
         var cancel = Button("취소", Theme.TextDim);
@@ -91,6 +99,11 @@ internal sealed class JiraCreateDialog : Form
         _summary.SelectionStart = _summary.TextLength;
     }
 
+    /// <summary>고른 사람 id → 이름 (다음에 이름으로 보여 주려고 기억).</summary>
+    public Dictionary<string, string> UserNames =>
+        _inputs.Select(i => i.Input).OfType<UserBox>().SelectMany(b => b.Picked).GroupBy(u => u.Id)
+               .ToDictionary(g => g.Key, g => g.First().Name);
+
     /// <summary>값이 있는 칸만: 칸 id → Jira 값.</summary>
     public Dictionary<string, JsonNode> Values
     {
@@ -108,19 +121,14 @@ internal sealed class JiraCreateDialog : Form
     private Control BuildInput(JiraClient.Field f, List<JiraClient.JiraUser> users, JsonNode initial, out int height)
     {
         height = 40; // 드롭다운·날짜 칸이 잘리지 않게
-        if (f.IsUser && !f.IsMulti)
+        if (f.IsUser)
         {
-            var ids = new HashSet<string>(users.Select(u => u.Id));
-            string pick = JiraClient.UserIdOf(initial);
-            var list = users.ToList();
-            if (pick.Length > 0 && !ids.Contains(pick)) list.Insert(0, new JiraClient.JiraUser(pick, pick)); // 지난번 사람이 최근 목록에 없으면
-            users.Clear(); users.AddRange(list);
-            return Combo(list.Select(u => u.Name), list.FindIndex(u => u.Id == pick));
-        }
-        if (f.IsUser && f.IsMulti)
-        {
-            var picked = new HashSet<string>((initial as JsonArray ?? new JsonArray()).Select(JiraClient.UserIdOf));
-            return Checks(users.Select(u => (u.Name, picked.Contains(u.Id))), out height);
+            height = 34;
+            var initialIds = (initial is JsonArray arr ? arr.ToList() : new List<JsonNode> { initial })
+                .Select(JiraClient.UserIdOf).Where(id => id.Length > 0).ToList();
+            var box = new UserBox(this, f.IsMulti, users, initialIds, _knownNames);
+            _tips.SetToolTip(box, f.IsMulti ? "이름을 쳐서 찾기 · 여러 명은 이어서 계속" : "이름을 쳐서 찾기");
+            return box;
         }
         if (f.Choices.Count > ManyChoices)
         {
@@ -205,6 +213,11 @@ internal sealed class JiraCreateDialog : Form
     {
         switch (input)
         {
+            case UserBox ub:
+                var picked = ub.Picked;
+                if (picked.Count == 0) return null;
+                if (!f.IsMulti) return JiraClient.UserValue(_jira, picked[0].Id);
+                return new JsonArray(picked.Select(u => (JsonNode)JiraClient.UserValue(_jira, u.Id)).ToArray());
             case ComboBox search when Equals(search.Tag, Searchable):
                 var choice = f.Choices.FirstOrDefault(c => string.Equals(c.Label, search.Text.Trim(), StringComparison.OrdinalIgnoreCase));
                 if (choice == null) return null;
@@ -236,13 +249,20 @@ internal sealed class JiraCreateDialog : Form
         var names = new List<string>();
         if (Summary.Length == 0) names.Add("요약");
         foreach (var (f, input, users) in _inputs)
+        {
+            if (input is UserBox ub && ub.Unknown.Count > 0)
+            {
+                missing = $"{f.Name}: '{string.Join("', '", ub.Unknown)}' 을(를) 목록에서 골라 주세요";
+                return false;
+            }
             if (f.Required && ValueOf(f, input, users) == null) names.Add(f.Name);
+        }
         missing = string.Join(", ", names);
         return names.Count == 0;
     }
 
     private void ShowMissing(string missing) =>
-        MessageBox.Show(this, $"필수 칸을 채워 주세요: {missing}", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        MessageBox.Show(this, missing.Contains("골라") ? missing : $"필수 칸을 채워 주세요: {missing}", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
 
     // ───────────────────────── 모양 ─────────────────────────
 
@@ -274,6 +294,152 @@ internal sealed class JiraCreateDialog : Form
     {
         base.OnHandleCreated(e);
         NativeMethods.ApplyDarkTitleBar(Handle, Theme.Background);
+    }
+
+    // ───────────────────────── 사람 칸 ─────────────────────────
+
+    /// <summary>
+    /// 이름을 쳐서 고르는 사람 칸. 누르면 자주 쓴 사람, 치면 걸러서(초성 가능) 보여 주고,
+    /// 잠깐 멈추면 Jira 에서도 찾아 후보에 더한다. 여러 명 칸은 "가, 나, " 처럼 이어서.
+    /// </summary>
+    private sealed class UserBox : TextBox
+    {
+        private readonly JiraCreateDialog _owner;
+        private readonly bool _multi;
+        private readonly List<JiraClient.JiraUser> _known; // 후보 (자주 쓴 순 + 찾아 온 사람)
+        private readonly System.Windows.Forms.Timer _searchDelay = new() { Interval = 350 };
+        private string _searched = "";
+        private List<string> _remoteHits = new(); // _searched 로 Jira 에서 찾은 이름 (이메일로 걸린 사람도 있어 그대로 보여 줌)
+        private bool _accepting;
+
+        public UserBox(JiraCreateDialog owner, bool multi, List<JiraClient.JiraUser> recent, List<string> initialIds,
+                       IReadOnlyDictionary<string, string> knownNames)
+        {
+            _owner = owner;
+            _multi = multi;
+            _known = recent.ToList();
+            foreach (var id in initialIds.Where(id => _known.All(u => u.Id != id)))
+                _known.Insert(0, new JiraClient.JiraUser(id, knownNames.GetValueOrDefault(id) ?? id));
+            Dock = DockStyle.Fill;
+            BorderStyle = BorderStyle.None;
+            BackColor = Theme.Input;
+            ForeColor = Theme.Text;
+            Font = Theme.Body;
+            PlaceholderText = "이름 입력";
+            var names = initialIds.Select(id => _known.First(u => u.Id == id).Name).ToList();
+            Text = names.Count == 0 ? "" : string.Join(", ", names) + (_multi ? ", " : "");
+
+            _searchDelay.Tick += async (_, _) => { _searchDelay.Stop(); await SearchRemoteAsync(); };
+        }
+
+        /// <summary>쉼표 뒤 지금 치는 부분.</summary>
+        private string Token => Text[(Text.LastIndexOf(',') + 1)..].Trim();
+
+        /// <summary>적힌 이름 중 후보에 있는 사람.</summary>
+        public List<JiraClient.JiraUser> Picked => Names().Select(Find).Where(u => u != null).Distinct().ToList();
+
+        /// <summary>적혔지만 후보에 없는 이름.</summary>
+        public List<string> Unknown => Names().Where(n => Find(n) == null).ToList();
+
+        private IEnumerable<string> Names() =>
+            Text.Split(',').Select(n => n.Trim()).Where(n => n.Length > 0).Take(_multi ? int.MaxValue : 1);
+
+        private JiraClient.JiraUser Find(string name) =>
+            _known.FirstOrDefault(u => string.Equals(u.Name, name, StringComparison.OrdinalIgnoreCase));
+
+        public void Accept(string name)
+        {
+            _accepting = true;
+            int comma = Text.LastIndexOf(',');
+            string prefix = _multi && comma >= 0 ? Text[..(comma + 1)].TrimEnd() + " " : "";
+            Text = prefix + name + (_multi ? ", " : "");
+            SelectionStart = TextLength;
+            _accepting = false;
+            _owner._suggest.Close();
+            Focus();
+        }
+
+        private void ShowSuggestions()
+        {
+            if (!Focused) return;
+            var already = new HashSet<string>(Names().Take(Math.Max(0, Names().Count() - (Token.Length > 0 ? 1 : 0))), StringComparer.OrdinalIgnoreCase);
+            var names = _known.Select(u => u.Name).Where(n => !already.Contains(n)).Distinct();
+            var matches = Hangul.Filter(names, Token);
+            if (Token.Length > 0 && string.Equals(Token, _searched, StringComparison.OrdinalIgnoreCase))
+                matches = matches.Concat(_remoteHits.Where(n => !already.Contains(n))).Distinct().Take(10).ToList();
+            if (matches.Count == 1 && string.Equals(matches[0], Token, StringComparison.OrdinalIgnoreCase)) matches.Clear();
+            _owner._activeUserBox = this;
+            _owner._suggest.ShowFor(Parent ?? this, matches);
+        }
+
+        private async Task SearchRemoteAsync()
+        {
+            string q = Token;
+            if (q.Length == 0 || q == _searched) return;
+            _searched = q;
+            try
+            {
+                var found = await JiraClient.SearchUsersAsync(_owner._jira, q);
+                foreach (var u in found.Where(u => _known.All(k => k.Id != u.Id))) _known.Add(u);
+                _remoteHits = found.Select(u => u.Name).ToList();
+            }
+            catch { /* 찾기 실패는 조용히: 최근 목록으로만 */ }
+            if (!IsDisposed && Token == q) ShowSuggestions();
+        }
+
+        protected override void OnTextChanged(EventArgs e)
+        {
+            base.OnTextChanged(e);
+            if (_accepting) return;
+            ShowSuggestions();
+            _searchDelay.Stop();
+            _searchDelay.Start();
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            ShowSuggestions();
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
+            if (_owner._activeUserBox == this) _owner._suggest.Close();
+        }
+
+        protected override bool IsInputKey(Keys keyData) =>
+            (keyData is Keys.Up or Keys.Down or Keys.Enter or Keys.Escape && _owner._suggest.IsOpen) || base.IsInputKey(keyData);
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            var suggest = _owner._suggest;
+            if (suggest.IsOpen && _owner._activeUserBox == this)
+            {
+                switch (e.KeyCode)
+                {
+                    case Keys.Up: suggest.MoveSelection(-1); e.Handled = e.SuppressKeyPress = true; return;
+                    case Keys.Down: suggest.MoveSelection(+1); e.Handled = e.SuppressKeyPress = true; return;
+                    case Keys.Escape: suggest.Close(); e.Handled = e.SuppressKeyPress = true; return;
+                    case Keys.Enter or Keys.Tab when suggest.Selected is string s:
+                        Accept(s); e.Handled = e.SuppressKeyPress = true; return;
+                }
+            }
+            base.OnKeyDown(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _searchDelay.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    protected override bool ProcessDialogKey(Keys keyData)
+    {
+        // 후보 목록이 열려 있으면 Enter/Esc 는 사람 칸이 먼저 (창의 만들기·취소로 가지 않게)
+        if (_suggest.IsOpen && _activeUserBox?.Focused == true && keyData is Keys.Enter or Keys.Escape) return false;
+        return base.ProcessDialogKey(keyData);
     }
 
     protected override void Dispose(bool disposing)
