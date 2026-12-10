@@ -358,6 +358,97 @@ internal static class JiraClient
             sections, comments, total);
     }
 
+    // ───────────────────────── 이슈 고치기 ─────────────────────────
+
+    public sealed record Transition(string Id, string Name, string To);
+
+    /// <summary>지금 상태에서 갈 수 있는 상태들 (워크플로 전환).</summary>
+    public static async Task<List<Transition>> TransitionsAsync(JiraSettings s, string key, CancellationToken ct = default)
+    {
+        var body = await GetAsync(s, $"{Api(s)}/issue/{Uri.EscapeDataString(key)}/transitions", ct);
+        return (body?["transitions"] as JsonArray ?? new JsonArray())
+            .Select(t => new Transition(t?["id"]?.ToString() ?? "", t?["name"]?.ToString() ?? "", t?["to"]?["name"]?.ToString() ?? ""))
+            .Where(t => t.Id.Length > 0).ToList();
+    }
+
+    public static Task TransitionAsync(JiraSettings s, string key, string transitionId, CancellationToken ct = default) =>
+        SendAsync(s, HttpMethod.Post, $"{Api(s)}/issue/{Uri.EscapeDataString(key)}/transitions",
+                  new JsonObject { ["transition"] = new JsonObject { ["id"] = transitionId } }, ct);
+
+    public static Task AddCommentAsync(JiraSettings s, string key, string text, CancellationToken ct = default) =>
+        SendAsync(s, HttpMethod.Post, $"{Api(s)}/issue/{Uri.EscapeDataString(key)}/comment",
+                  new JsonObject { ["body"] = Cloud(s) ? Adf(text) : JsonValue.Create(text) }, ct);
+
+    /// <summary>
+    /// 요약(null = 그대로)과 설명 표의 칸들(항목 → 줄들)을 고친다. 설명은 저장 직전에 다시 읽어서
+    /// 고친 칸만 바꾸므로 그사이 웹에서 바뀐 다른 칸은 지켜진다. 칸 안의 이미지는 그대로 남긴다.
+    /// 반환: 표에서 못 찾은 항목들.
+    /// </summary>
+    public static async Task<List<string>> UpdateIssueAsync(JiraSettings s, string key, string summary,
+                                                            IReadOnlyDictionary<string, List<string>> rows, CancellationToken ct = default)
+    {
+        string path = $"{Api(s)}/issue/{Uri.EscapeDataString(key)}";
+        var fields = new JsonObject();
+        var missing = new List<string>();
+        if (summary != null) fields["summary"] = summary;
+        if (rows.Count > 0)
+        {
+            if (!Cloud(s)) throw new InvalidOperationException("설명 표 고치기는 Jira Cloud 에서만 됩니다.");
+            var doc = (await GetAsync(s, path + "?fields=description", ct))?["fields"]?["description"];
+            if (doc == null) missing.AddRange(rows.Keys);
+            else
+            {
+                foreach (var (label, lines) in rows)
+                    if (!ReplaceRow(doc, label, lines)) missing.Add(label);
+                fields["description"] = doc.DeepClone();
+            }
+        }
+        if (fields.Count > 0) await SendAsync(s, HttpMethod.Put, path, new JsonObject { ["fields"] = fields }, ct);
+        return missing;
+    }
+
+    /// <summary>
+    /// 표에서 첫 칸이 label 인 줄의 둘째 칸 내용을 lines(글머리표)로 바꾼다. 칸에 있던 이미지는 뒤에 그대로 붙인다.
+    /// 앞에 공백이 있는 줄은 바로 위 글머리표 아래 단계로.
+    /// </summary>
+    public static bool ReplaceRow(JsonNode doc, string label, IReadOnlyList<string> lines)
+    {
+        foreach (var row in Descendants(doc).Where(n => Type(n) == "tableRow"))
+        {
+            var cells = (row["content"] as JsonArray)?.Where(c => Type(c) is "tableCell" or "tableHeader").ToList();
+            if (cells == null || cells.Count < 2 || cells.All(c => Type(c) == "tableHeader")) continue;
+            if (InlineText(cells[0]).Trim() != label) continue;
+
+            var media = Descendants(cells[1]).Where(n => Type(n) is "mediaSingle" or "mediaGroup").Select(n => n.DeepClone()).ToList();
+            var content = new JsonArray();
+            var clean = lines.Where(l => l.Trim().Length > 0).ToList();
+            if (clean.Count > 0) content.Add(NestedBullets(clean));
+            foreach (var m in media) content.Add(m);
+            if (content.Count == 0) content.Add(new JsonObject { ["type"] = "paragraph" });
+            cells[1]!["content"] = content;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>줄들 → 글머리표 목록. 앞에 공백이 있는 줄은 바로 위 항목의 아래 단계.</summary>
+    private static JsonObject NestedBullets(List<string> lines)
+    {
+        var top = new JsonArray();
+        foreach (var raw in lines)
+        {
+            bool child = raw.Length > 0 && char.IsWhiteSpace(raw[0]) && top.Count > 0;
+            var item = BulletItem(raw.Trim().TrimStart('•', '-', '·').Trim());
+            if (!child) { top.Add(item); continue; }
+            var parent = (JsonObject)top[^1]!;
+            var parentContent = (JsonArray)parent["content"]!;
+            if (parentContent.LastOrDefault(n => Type(n) == "bulletList") is not JsonObject sub)
+                parentContent.Add(sub = new JsonObject { ["type"] = "bulletList", ["content"] = new JsonArray() });
+            ((JsonArray)sub["content"]!).Add(item);
+        }
+        return new JsonObject { ["type"] = "bulletList", ["content"] = top };
+    }
+
     /// <summary>설명 → (항목, 줄들). 표의 줄마다 첫 칸 = 항목, 둘째 칸 = 줄들. Server(위키 글)는 통째로 한 묶음.</summary>
     private static List<(string Label, List<string> Lines)> DescriptionSections(JsonNode doc)
     {

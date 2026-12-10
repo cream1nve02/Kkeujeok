@@ -948,7 +948,7 @@ internal sealed class SchedulePanel : Panel
         if (_grid.EditingControl is TextBox tb) { tb.Text = ""; }
     }
 
-    /// <summary>만든 이슈 보기 (상태·담당·설명·최근 댓글). 창에서 진행 추가 / 웹으로 열기.</summary>
+    /// <summary>만든 이슈 보기·고치기 (요약·상태·설명 표·댓글).</summary>
     private async void ShowJiraIssue(EvalItem item)
     {
         var jira = Profile.Current.Jira;
@@ -968,14 +968,8 @@ internal sealed class SchedulePanel : Panel
             return;
         }
         _status.Text = $"Jira {item.JiraKey} · {issue.Status}";
-        JiraIssueDialog.Action choice;
-        using (var dialog = new JiraIssueDialog(issue) { TopMost = FindForm()?.TopMost ?? false })
-        {
-            dialog.ShowDialog(FindForm());
-            choice = dialog.Choice;
-        }
-        if (choice == JiraIssueDialog.Action.AddProgress) AddJiraProgress(item);
-        else if (choice == JiraIssueDialog.Action.OpenWeb) OpenUrl(JiraClient.IssueUrl(jira, item.JiraKey));
+        using var dialog = new JiraIssueDialog(jira, issue) { TopMost = FindForm()?.TopMost ?? false };
+        if (dialog.ShowDialog(FindForm()) == DialogResult.OK && dialog.Result.Length > 0) _status.Text = dialog.Result;
     }
 
     private async void AddJiraProgress(EvalItem item)
