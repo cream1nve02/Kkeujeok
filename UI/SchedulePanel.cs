@@ -70,6 +70,9 @@ internal sealed class SchedulePanel : Panel
             if (_suggestForGrid && _grid.EditingControl is TextBox tb) SuggestForCell(tb); else SuggestForInput();
         };
         _grid = BuildGrid();
+        // 창이 비활성이어도 '마지막으로 일정 표를 보고 있었는지'를 기억 (Jira 단축키가 고른 일정으로 열리게)
+        _grid.Enter += (_, _) => _gridPicked = true;
+        _grid.Leave += (_, _) => _gridPicked = false;
         int lastWidth = 0;
         _grid.SizeChanged += (_, _) =>
         {
@@ -769,8 +772,34 @@ internal sealed class SchedulePanel : Panel
 
     // ───────────────────────── Jira ─────────────────────────
 
+    private bool _gridPicked;
+
+    /// <summary>
+    /// Jira 단축키 (Ctrl+Alt+J): 일정 표에서 고른 줄이 있으면 그 일정으로
+    /// (이슈가 없으면 만들기, 있으면 진행 추가), 아니면 새 이슈 일정을 만들면서 이슈 만들기.
+    /// </summary>
+    public void JiraHotkey()
+    {
+        var (item, _) = _gridPicked ? TagOf(_grid.CurrentRow) : (null, null);
+        if (item == null || item.IsTest) { CreateJiraIssue(null); return; }
+        if (item.JiraKey.Length > 0) AddJiraProgress(item);
+        else CreateJiraIssue(item);
+    }
+
+    /// <summary>새 이슈 일정 (유형 = 이슈 대응). 요약 칸에 쓴 "[업체] 이름"으로 이름을 정한다.</summary>
+    private EvalItem NewIssueItem()
+    {
+        int template = EvalItem.Templates.ToList().FindIndex(t => t.Kind.Contains("이슈") || t.Kind.Contains("issue", StringComparison.OrdinalIgnoreCase));
+        if (template < 0) template = EvalItem.GuessTemplate("이슈", TemplateIndex);
+        string owner = _items.SelectMany(i => i.Steps).Select(s => s.Owner).LastOrDefault(o => o.Length > 0) ?? "";
+        return EvalItem.Create("", DateTime.Today, owner, template);
+    }
+
+    /// <param name="item">null 이면 새 이슈 일정: 이슈를 만들기로 하면 그때 일정에 추가된다.</param>
     private async void CreateJiraIssue(EvalItem item)
     {
+        bool isNew = item == null;
+        item ??= NewIssueItem();
         var jira = Profile.Current.Jira;
         if (!jira.IsConfigured)
         {
@@ -830,6 +859,15 @@ internal sealed class SchedulePanel : Panel
             values = dialog.Values;
             description = JiraClient.TableDescription(jira, dialog.DescriptionRows);
             foreach (var (id, name) in dialog.UserNames) JiraPicks["@" + id] = name; // 다음에 이름으로 보이게
+        }
+        if (isNew)
+        {
+            // 이슈를 못 만들어도 쓴 내용이 남게 일정부터 추가 (Jira 칸에서 다시 만들기)
+            (item.Customer, item.Name) = EvalItem.SplitCustomer(summary);
+            RememberCustomer(item.Customer);
+            _items.Add(item);
+            Changed();
+            Reveal(item);
         }
 
         _status.Text = "Jira 이슈 만드는 중…";

@@ -18,6 +18,7 @@ namespace Kkeujeok.UI;
 internal sealed class MainForm : Form, IMessageFilter
 {
     private const int HotkeyId = 0x5D01;
+    private const int JiraHotkeyId = 0x5D02; // Ctrl+Alt+J: Jira 이슈 만들기
     private const int DefaultWidth = 360;
     private static readonly double[] OpacitySteps = { 1.0, 0.9, 0.8, 0.7 };
 
@@ -34,6 +35,7 @@ internal sealed class MainForm : Form, IMessageFilter
     private bool _dockedLeft;
     private bool _userSizing;
     private bool _hotkeyRegistered;
+    private bool _jiraHotkeyRegistered;
 
     // 헤더
     private Label _dateLabel;
@@ -631,6 +633,15 @@ internal sealed class MainForm : Form, IMessageFilter
             SummonFromHotkey();
             return;
         }
+        if (m.Msg == NativeMethods.WM_HOTKEY && m.WParam.ToInt32() == JiraHotkeyId)
+        {
+            // 입력칸으로 포커스를 옮기지 않고 창만 앞으로 (일정 표에서 고른 줄을 그대로 쓴다)
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Show();
+            Activate();
+            BeginInvoke(_schedulePanel.JiraHotkey);
+            return;
+        }
         if (_appBar != null && m.Msg == _appBar.CallbackMessage)
         {
             OnAppBarNotify(m.WParam.ToInt32(), m.LParam);
@@ -889,6 +900,8 @@ internal sealed class MainForm : Form, IMessageFilter
         NativeMethods.ApplyDarkTitleBar(Handle, Theme.Background);
         _hotkeyRegistered = NativeMethods.RegisterHotKey(Handle, HotkeyId,
             NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT, (uint)Keys.D);
+        _jiraHotkeyRegistered = NativeMethods.RegisterHotKey(Handle, JiraHotkeyId,
+            NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT, (uint)Keys.J);
     }
 
     protected override void OnShown(EventArgs e)
@@ -927,6 +940,7 @@ internal sealed class MainForm : Form, IMessageFilter
     protected override void OnHandleDestroyed(EventArgs e)
     {
         if (_hotkeyRegistered) NativeMethods.UnregisterHotKey(Handle, HotkeyId);
+        if (_jiraHotkeyRegistered) NativeMethods.UnregisterHotKey(Handle, JiraHotkeyId);
         _appBar?.Release();
         base.OnHandleDestroyed(e);
     }
