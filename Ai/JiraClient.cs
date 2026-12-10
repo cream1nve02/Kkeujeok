@@ -331,8 +331,35 @@ internal static class JiraClient
     /// </summary>
     public sealed record IssueView(string Key, string Summary, string Status, string StatusCategory,
                                    string Assignee, string Priority, DateTime Updated,
-                                   List<(string Label, List<string> Lines)> Sections, List<JsonNode> Media,
-                                   List<IssueComment> Comments, int CommentTotal);
+                                   List<DescSection> Sections, List<JsonNode> Media,
+                                   List<IssueComment> Comments, int CommentTotal, List<Attachment> Attachments);
+
+    public sealed record Attachment(string Id, string Filename, string MimeType);
+
+    /// <summary>설명 속 이미지(문서 조각)에 해당하는 첨부파일 (파일 이름으로 찾음, 없으면 null).</summary>
+    public static Attachment AttachmentOf(IssueView issue, JsonNode media)
+    {
+        string name = Descendants(media).FirstOrDefault(n => Type(n) == "media")?["attrs"]?["alt"]?.ToString() ?? "";
+        return name.Length == 0 ? null : issue.Attachments.FirstOrDefault(a => a.Filename == name);
+    }
+
+    /// <summary>첨부파일 내용 받기 (읽기만).</summary>
+    public static async Task<byte[]> DownloadAttachmentAsync(JiraSettings s, string id, CancellationToken ct = default)
+    {
+        string token = Token;
+        if (token.Length == 0) throw new InvalidOperationException($"{TokenVariable} 환경 변수가 없습니다.");
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"{s.BaseUrl}{Api(s)}/attachment/content/{Uri.EscapeDataString(id)}");
+        request.Headers.Authorization = Cloud(s)
+            ? new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{s.Email}:{token}")))
+            : new AuthenticationHeaderValue("Bearer", token);
+        using var response = await http.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsByteArrayAsync(ct);
+    }
+
+    /// <summary>설명 표의 한 칸: 항목 이름, 항목 칸의 색(패널 종류: info·note·success·warning·error, 없으면 ""), 내용 줄들.</summary>
+    public sealed record DescSection(string Label, string Panel, List<string> Lines);
 
     private static readonly System.Text.RegularExpressions.Regex ImageLineRx = new(@"^\s*\[이미지 (\d+)\]\s*$");
 
@@ -349,7 +376,7 @@ internal static class JiraClient
     public static async Task<IssueView> GetIssueAsync(JiraSettings s, string key, CancellationToken ct = default)
     {
         var issue = await GetAsync(s, $"{Api(s)}/issue/{Uri.EscapeDataString(key)}" +
-                                      "?fields=summary,status,assignee,priority,updated,description,comment", ct);
+                                      "?fields=summary,status,assignee,priority,updated,description,comment,attachment", ct);
         return ParseIssue(issue, key);
     }
 
@@ -371,7 +398,9 @@ internal static class JiraClient
         return new IssueView(Str(issue?["key"]).Length > 0 ? Str(issue?["key"]) : key, Str(f?["summary"]),
             Str(f?["status"]?["name"]), Str(f?["status"]?["statusCategory"]?["key"]),
             Str(f?["assignee"]?["displayName"]), Str(f?["priority"]?["name"]), When(f?["updated"]),
-            sections, media, comments, total);
+            sections, media, comments, total,
+            (f?["attachment"] as JsonArray ?? new JsonArray())
+                .Select(a => new Attachment(Str(a?["id"]), Str(a?["filename"]), Str(a?["mimeType"]))).ToList());
     }
 
     // ───────────────────────── 이슈 고치기 ─────────────────────────
@@ -476,10 +505,10 @@ internal static class JiraClient
     }
 
     /// <summary>설명 → (항목, 줄들). 표의 줄마다 첫 칸 = 항목, 둘째 칸 = 줄들. Server(위키 글)는 통째로 한 묶음.</summary>
-    private static List<(string Label, List<string> Lines)> DescriptionSections(JsonNode doc, List<JsonNode> media)
+    private static List<DescSection> DescriptionSections(JsonNode doc, List<JsonNode> media)
     {
-        var result = new List<(string, List<string>)>();
-        if (doc is JsonValue wiki) { result.Add(("", wiki.ToString().Replace("\r\n", "\n").Split('\n').ToList())); return result; }
+        var result = new List<DescSection>();
+        if (doc is JsonValue wiki) { result.Add(new("", "", wiki.ToString().Replace("\r\n", "\n").Split('\n').ToList())); return result; }
         if (doc == null) return result;
 
         var loose = new List<string>();
@@ -492,11 +521,12 @@ internal static class JiraClient
                 if (cells == null || cells.Count == 0) continue;
                 if (cells.All(c => Type(c) == "tableHeader")) continue; // "항목 | 설명" 머리줄
                 string label = InlineText(cells[0]).Trim();
+                string panel = Descendants(cells[0]).FirstOrDefault(n => Type(n) == "panel")?["attrs"]?["panelType"]?.ToString() ?? "";
                 var lines = cells.Skip(1).SelectMany(c => BlockLines(c, 0, media)).ToList();
-                result.Add((label, lines));
+                result.Add(new(label, panel, lines));
             }
         }
-        if (loose.Count > 0) result.Insert(0, ("", loose));
+        if (loose.Count > 0) result.Insert(0, new("", "", loose));
         return result;
     }
 

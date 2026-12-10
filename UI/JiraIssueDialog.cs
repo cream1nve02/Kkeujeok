@@ -20,16 +20,18 @@ internal sealed class JiraIssueDialog : Form
     private readonly Label _note;
     private readonly Button _save;
     private readonly Panel _body;
-    private readonly List<(string Label, string Original, TextBox Box)> _rows = new();
+    private readonly List<(string Label, List<string> Original, JiraTextEditor Editor)> _rows = new();
+    private readonly Func<string, Task<byte[]>> _fetch; // 첨부파일 내용 받기 (시험 때 바꿔 끼울 수 있게)
     private List<JiraClient.Transition> _transitions = new();
 
     /// <summary>저장 후 일정 표 상태줄에 띄울 한 줄 (아무것도 안 바꿨으면 "").</summary>
     public string Result { get; private set; } = "";
 
-    public JiraIssueDialog(JiraSettings jira, JiraClient.IssueView issue)
+    public JiraIssueDialog(JiraSettings jira, JiraClient.IssueView issue, Func<string, Task<byte[]>> fetch = null)
     {
         _jira = jira;
         _issue = issue;
+        _fetch = fetch ?? (id => JiraClient.DownloadAttachmentAsync(jira, id));
         AutoScaleMode = AutoScaleMode.None; // 칸 높이·창 크기는 OnLoad 에서 실제 글씨로
         Text = $"Jira {issue.Key}";
         BackColor = Theme.Surface;
@@ -63,18 +65,16 @@ internal sealed class JiraIssueDialog : Form
         _status.Enabled = false; // 갈 수 있는 상태를 불러온 뒤에
         rows.Add(Frame(_status, 0));
 
-        // 설명 표: 칸마다 한 줄 = 글머리표 하나, 앞에 공백 = 아래 단계, [이미지 n] = 그 자리에 이미지
-        if (issue.Media.Count > 0)
-            rows.Add(Caption("[이미지 n] 줄을 옮기면 그 자리로 (다른 칸으로도) · 지우면 설명에서 빠짐 (첨부파일은 남음)"));
-        foreach (var (label, lines) in issue.Sections)
+        // 설명 표: Jira 처럼 왼쪽 색 칸(항목) + 오른쪽 내용 (글머리표 · 실제 이미지)
+        rows.Add(Caption("설명  ·  Enter = 다음 글머리표 · Tab / Shift+Tab = 단계 · 이미지는 끌거나 잘라 붙여서 옮기기, 지우면 설명에서 빠짐 (첨부파일은 남음)"));
+        foreach (var section in issue.Sections)
         {
-            string text = string.Join("\r\n", lines.Select(EditLine));
-            rows.Add(Caption(label.Length > 0 ? label : "설명 (표 밖)"));
-            var box = Box(text, multiline: true);
-            box.ReadOnly = label.Length == 0; // 표 밖 글은 보기만 (어느 칸인지 알 수 없어서)
-            rows.Add(Frame(box, Math.Clamp(box.Lines.Length + 1, 2, 10)));
-            if (label.Length > 0) _rows.Add((label, Normalize(text), box));
+            var editor = new JiraTextEditor { Dock = DockStyle.Fill, ReadOnly = section.Label.Length == 0 }; // 표 밖 글은 보기만
+            editor.SetLines(section.Lines);
+            rows.Add(SectionRow(section, editor));
+            if (section.Label.Length > 0) _rows.Add((section.Label, editor.GetLines(), editor));
         }
+        rows.Add(new Panel { Dock = DockStyle.Top, Height = 6 });
 
         // 댓글: 최근 것 보기 + 새 댓글
         rows.Add(Caption(issue.CommentTotal == 0 ? "댓글 없음"
@@ -112,19 +112,70 @@ internal sealed class JiraIssueDialog : Form
         UiFactory.AddDocked(this, buttons, _body);
     }
 
-    /// <summary>"  • 내용" → "  내용" (글머리표 기호만 뺀다, 단계 들여쓰기는 남김).</summary>
-    private static string EditLine(string line)
-    {
-        int indent = line.Length - line.TrimStart().Length;
-        string text = line.TrimStart();
-        if (text.StartsWith("• ")) text = text[2..];
-        return new string(' ', indent) + text;
-    }
-
-    private static string Normalize(string text) => string.Join("\n", Lines(text));
-
     private static List<string> Lines(string text) =>
         text.Replace("\r\n", "\n").Split('\n').Select(l => l.TrimEnd()).Where(l => l.Trim().Length > 0).ToList();
+
+    /// <summary>Jira 패널 색 (어두운 화면용): 배경, 글자, 기호.</summary>
+    private static (Color Back, Color Fore, string Icon) PanelStyle(string panel) => panel switch
+    {
+        "info"    => (Color.FromArgb(0x1C, 0x2B, 0x41), Color.FromArgb(0x85, 0xB8, 0xFF), "ⓘ"),
+        "note"    => (Color.FromArgb(0x2B, 0x27, 0x3F), Color.FromArgb(0xB8, 0xAC, 0xF6), "✎"),
+        "success" => (Color.FromArgb(0x1C, 0x33, 0x29), Color.FromArgb(0x7E, 0xE2, 0xB8), "✔"),
+        "warning" => (Color.FromArgb(0x33, 0x2E, 0x1B), Color.FromArgb(0xF5, 0xCD, 0x47), "⚠"),
+        "error"   => (Color.FromArgb(0x42, 0x22, 0x1F), Color.FromArgb(0xFD, 0x98, 0x91), "⛔"),
+        _         => (Theme.Background, Theme.Text, ""),
+    };
+
+    private const string SectionTag = "section";
+
+    /// <summary>표 한 줄: 왼쪽 항목 칸(패널 색) + 오른쪽 내용 칸. 높이는 내용에 맞춰 늘어난다.</summary>
+    private Panel SectionRow(JiraClient.DescSection section, JiraTextEditor editor)
+    {
+        var (back, fore, icon) = PanelStyle(section.Panel);
+        var row = new Panel { Dock = DockStyle.Top, Height = 60, BackColor = Theme.Separator, Padding = new Padding(1), Tag = SectionTag };
+        var chip = new Label
+        {
+            Text = section.Label.Length > 0 ? (icon.Length > 0 ? icon + "  " : "") + section.Label : "(표 밖)",
+            Dock = DockStyle.Left, Width = 110, BackColor = back, ForeColor = fore,
+            Font = new Font(Theme.Body, FontStyle.Bold), TextAlign = ContentAlignment.TopLeft, Padding = new Padding(8, 8, 4, 4),
+        };
+        var cell = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Input, Padding = new Padding(8, 6, 4, 4) };
+        cell.Controls.Add(editor);
+        var gap = new Panel { Dock = DockStyle.Left, Width = 1, BackColor = Theme.Separator };
+        row.Controls.Add(cell);
+        row.Controls.Add(gap);
+        row.Controls.Add(chip);
+        editor.ScrollBars = RichTextBoxScrollBars.None;
+        editor.ContentsResized += (_, e) =>
+        {
+            int h = Math.Max(e.NewRectangle.Height, LogicalToDeviceUnits(28)) + cell.Padding.Vertical + row.Padding.Vertical + LogicalToDeviceUnits(4);
+            if (row.Height != h) row.Height = h;
+        };
+        return row;
+    }
+
+    /// <summary>설명 속 이미지를 받아 칸 안 "[이미지 n]" 자리에 실제 그림으로 넣는다 (못 받으면 글자로 남아도 저장은 됨).</summary>
+    private async Task LoadImagesAsync()
+    {
+        for (int i = 0; i < _issue.Media.Count; i++)
+        {
+            var att = JiraClient.AttachmentOf(_issue, _issue.Media[i]);
+            if (att == null) continue;
+            try
+            {
+                byte[] bytes = await _fetch(att.Id);
+                if (IsDisposed) return;
+                using var ms = new MemoryStream(bytes);
+                using var image = Image.FromStream(ms);
+                foreach (var r in _rows)
+                {
+                    int width = Math.Max(LogicalToDeviceUnits(120), r.Editor.ClientSize.Width - LogicalToDeviceUnits(24));
+                    if (r.Editor.PlaceImage(i + 1, image, Math.Min(width, LogicalToDeviceUnits(520)))) break;
+                }
+            }
+            catch { /* 못 받은 그림은 [이미지 n] 글자로 둔다 */ }
+        }
+    }
 
     // ───────────────────────── 저장 ─────────────────────────
 
@@ -133,7 +184,13 @@ internal sealed class JiraIssueDialog : Form
         string summary = _summary.Text.Trim();
         if (summary.Length == 0) { MessageBox.Show(this, "요약을 비울 수 없어요.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
         bool summaryChanged = summary != _issue.Summary.Trim();
-        var rows = _rows.Where(r => Normalize(r.Box.Text) != r.Original).ToDictionary(r => r.Label, r => Lines(r.Box.Text));
+        foreach (var r in _rows) r.Editor.ShareImages(_rows.Select(x => x.Editor)); // 다른 칸으로 옮긴 그림도 알아보게
+        var rows = new Dictionary<string, List<string>>();
+        foreach (var r in _rows)
+        {
+            var now = r.Editor.GetLines();
+            if (!now.SequenceEqual(r.Original)) rows[r.Label] = now;
+        }
         var transition = _status.SelectedIndex > 0 ? _transitions[_status.SelectedIndex - 1] : null;
         string comment = _comment.Text.Trim();
         if (!summaryChanged && rows.Count == 0 && transition == null && comment.Length == 0) { Close(); return; }
@@ -215,6 +272,15 @@ internal sealed class JiraIssueDialog : Form
         foreach (Control c in _body.Controls)
         {
             if (Equals(c.Tag, CaptionTag)) { c.Height = LineHeight(c.Font) + Px(10); continue; }
+            if (Equals(c.Tag, SectionTag))
+            {
+                foreach (Control part in c.Controls)
+                {
+                    if (part is Label chip) { chip.Width = Px(112); chip.Padding = new Padding(Px(8), Px(7), Px(4), Px(4)); }
+                    else if (part.Controls.Count == 1) part.Padding = new Padding(Px(8), Px(6), Px(4), Px(4));
+                }
+                continue;
+            }
             if (c is not Panel frame || frame.Tag is not int lines || frame.Controls.Count != 1) continue;
             var inner = frame.Controls[0];
             frame.Padding = new Padding(Px(6), Px(5), Px(6), Px(4));
@@ -263,7 +329,7 @@ internal sealed class JiraIssueDialog : Form
         base.OnShown(e);
         _body.AutoScrollPosition = Point.Empty;
         _summary.SelectionStart = _summary.TextLength;
-        await LoadTransitionsAsync();
+        await Task.WhenAll(LoadTransitionsAsync(), LoadImagesAsync());
     }
 
     protected override void OnHandleCreated(EventArgs e)
