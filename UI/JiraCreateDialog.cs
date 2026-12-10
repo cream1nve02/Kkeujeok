@@ -25,6 +25,7 @@ internal sealed class JiraCreateDialog : Form
     private readonly IReadOnlyDictionary<string, string> _knownNames;
     private readonly Panel _body;
     private UserBox _activeUserBox;
+    private readonly bool _editing;
 
     /// <param name="last">칸 id → 처음 넣어 둘 값 (만들 때 = 지난번 값, 고칠 때 = 지금 값, 없으면 null)</param>
     /// <param name="editKey">이미 있는 이슈의 항목 고치기면 그 키 (요약·설명 칸 없이 항목 칸만)</param>
@@ -32,7 +33,7 @@ internal sealed class JiraCreateDialog : Form
                             Dictionary<string, List<JiraClient.JiraUser>> users, Func<string, JsonNode> last,
                             IReadOnlyDictionary<string, string> knownNames, string editKey = null)
     {
-        bool editing = editKey != null;
+        bool editing = _editing = editKey != null;
         _jira = jira;
         _knownNames = knownNames;
         _suggest.Picked += name => _activeUserBox?.Accept(name);
@@ -164,8 +165,12 @@ internal sealed class JiraCreateDialog : Form
     {
         base.OnLoad(e);
         ApplyHeights();
-        ClientSize = new Size(Px(760), Px(980));
         int Px(int logical) => LogicalToDeviceUnits(logical);
+        // 항목 고치기는 칸 수만큼만 (한 칸이면 작은 창), 만들기는 큰 창
+        int content = _body.Controls.Cast<Control>().Sum(c => c.Height) + _body.Padding.Vertical
+                      + Controls.OfType<FlowLayoutPanel>().Sum(b => b.Height) + Px(24);
+        if (_editing) MinimumSize = new Size(Px(360), Px(140));
+        ClientSize = _editing ? new Size(Px(520), Math.Max(Px(120), content)) : new Size(Px(760), Px(980));
         // 큰 창으로 열되, 화면(작업 영역) 안에 들어가게
         var area = Screen.FromPoint(Cursor.Position).WorkingArea;
         Size = new Size(Math.Min(Width, area.Width - 40), Math.Min(Height, area.Height - 40));

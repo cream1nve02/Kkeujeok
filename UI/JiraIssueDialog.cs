@@ -30,7 +30,6 @@ internal sealed class JiraIssueDialog : Form
     private readonly ToolTip _tips = new();
     private readonly Panel _side;         // 오른쪽 항목 탭 (Jira 의 오른쪽 칸처럼)
     private readonly Panel _fieldsList;   // 항목 지금 값 (담당자 · 카메라 …): 이름 / 값 줄
-    private readonly Label _fieldsEdit;   // [항목 바꾸기…]
     private List<JiraClient.Field> _fields = new();
     private Dictionary<string, JsonNode> _values = new();
 
@@ -78,14 +77,9 @@ internal sealed class JiraIssueDialog : Form
         // 항목 (담당자 · AE 담당자 · 카메라 · 프레임그래버 …): 지금 값 + [항목 바꾸기…] (바로 저장)
         // 항목 (담당자 · AE 담당자 · 카메라 · 프레임그래버 …)은 오른쪽 탭에: 지금 값 + [항목 바꾸기…] (바로 저장)
         _fieldsList = new Panel { Dock = DockStyle.Top, Height = 30, BackColor = Theme.Background };
-        _fieldsEdit = Chip("항목 바꾸기…", Theme.Accent, Theme.Background);
-        _fieldsEdit.Dock = DockStyle.Top;
-        _fieldsEdit.AutoSize = false;
-        _fieldsEdit.Visible = false;
-        _fieldsEdit.Click += async (_, _) => await EditFieldsAsync();
-        var sideTitle = new Label { Text = "항목", Dock = DockStyle.Top, Height = 30, ForeColor = Theme.Text, Font = new Font(Theme.Body, FontStyle.Bold), Tag = CaptionTag };
+        var sideTitle = new Label { Text = "항목  · 더블클릭해서 바꾸기", Dock = DockStyle.Top, Height = 30, ForeColor = Theme.Text, Font = new Font(Theme.Body, FontStyle.Bold), Tag = CaptionTag };
         _side = new Panel { Dock = DockStyle.Right, Width = 300, BackColor = Theme.Background, AutoScroll = true, Padding = new Padding(14, 8, 10, 8) };
-        UiFactory.AddDocked(_side, sideTitle, _fieldsEdit, _fieldsList);
+        UiFactory.AddDocked(_side, sideTitle, _fieldsList);
         Theme.UseDarkScrollBars(_side);
         _side.Resize += (_, _) => LayoutFields();
         ShowFieldMessage("불러오는 중…");
@@ -386,7 +380,6 @@ internal sealed class JiraIssueDialog : Form
             _fields = _fields.Where(f => f.Required || _jira.ShowFields.Count == 0 || _jira.ShowFields.Contains(f.Id)
                                          || f.Id == "assignee" || _values.ContainsKey(f.Id))
                              .Where(f => !_jira.ExtraFields.ContainsKey(f.Id)).ToList();
-            _fieldsEdit.Visible = _fields.Count > 0;
             ShowFields();
         }
         catch (Exception ex)
@@ -395,20 +388,32 @@ internal sealed class JiraIssueDialog : Form
         }
     }
 
-    /// <summary>값이 있는 항목만: 작은 회색 이름 / 그 아래 값.</summary>
+    /// <summary>항목마다 작은 회색 이름 / 그 아래 값 (비었으면 "없음"). 더블클릭 = 그 항목 바꾸기.</summary>
     private void ShowFields()
     {
-        var items = _fields.Select(f => (f.Name, Value: JiraClient.FieldText(_values.GetValueOrDefault(f.Id)).Replace("\n", " / ")))
-                           .Where(x => x.Value.Length > 0).ToList();
-        if (items.Count == 0) { ShowFieldMessage("(값이 있는 항목 없음)"); return; }
+        // 값이 있는 항목 먼저, 빈 항목은 뒤에
+        var items = _fields.Select(f => (Field: f, Value: JiraClient.FieldText(_values.GetValueOrDefault(f.Id)).Replace("\n", " / ")))
+                           .OrderBy(x => x.Value.Length == 0).ToList();
+        if (items.Count == 0) { ShowFieldMessage("(바꿀 수 있는 항목 없음)"); return; }
         _fieldsList.SuspendLayout();
         foreach (Control c in _fieldsList.Controls) c.Dispose();
         _fieldsList.Controls.Clear();
         var labels = new List<Control>();
-        foreach (var (name, value) in items)
+        foreach (var (field, value) in items)
         {
-            labels.Add(new Label { Text = name, Dock = DockStyle.Top, ForeColor = Theme.TextDim, Font = Theme.Small, UseMnemonic = false, Tag = "name" });
-            labels.Add(new Label { Text = value, Dock = DockStyle.Top, ForeColor = Theme.Text, Font = Theme.Body, UseMnemonic = false, Tag = "value" });
+            var name = new Label { Text = field.Name + (field.Required ? " *" : ""), Dock = DockStyle.Top, ForeColor = Theme.TextDim, Font = Theme.Small, UseMnemonic = false, Tag = "name" };
+            var val = new Label { Text = value.Length > 0 ? value : "없음", Dock = DockStyle.Top, ForeColor = value.Length > 0 ? Theme.Text : Theme.TextDim,
+                                  Font = Theme.Body, UseMnemonic = false, Tag = "value" };
+            foreach (var l in new[] { name, val })
+            {
+                l.Cursor = Cursors.Hand;
+                _tips.SetToolTip(l, "더블클릭해서 바꾸기");
+                l.DoubleClick += async (_, _) => await EditFieldAsync(field);
+                l.MouseEnter += (_, _) => { name.BackColor = val.BackColor = Theme.Hover; };
+                l.MouseLeave += (_, _) => { name.BackColor = val.BackColor = Theme.Background; };
+            }
+            labels.Add(name);
+            labels.Add(val);
         }
         UiFactory.AddDocked(_fieldsList, labels.ToArray());
         _fieldsList.ResumeLayout();
@@ -435,18 +440,27 @@ internal sealed class JiraIssueDialog : Form
             total += c.Height;
         }
         _fieldsList.Height = total + LogicalToDeviceUnits(4);
-        _fieldsEdit.Height = TextRenderer.MeasureText("가", _fieldsEdit.Font).Height + _fieldsEdit.Padding.Vertical;
+        foreach (Control c in _side.Controls)
+            if (Equals(c.Tag, CaptionTag)) c.Height = TextRenderer.MeasureText("가", c.Font).Height + LogicalToDeviceUnits(14);
     }
 
-    /// <summary>[항목 바꾸기…]: 이슈 만들기와 같은 입력 칸(사람 검색 · 목록 검색)으로 고치고, 바뀐 항목만 바로 저장.</summary>
-    private async Task EditFieldsAsync()
+        private bool _editingField;
+
+    /// <summary>항목 하나 바꾸기 (더블클릭): 이슈 만들기와 같은 입력 칸, 바뀌었으면 바로 저장.</summary>
+    private async Task EditFieldAsync(JiraClient.Field field)
     {
-        _fieldsEdit.Enabled = false;
+        if (_editingField) return;
+        _editingField = true;
+        var fields = new List<JiraClient.Field> { field };
         try
         {
-            _note.Text = "사람 후보 불러오는 중…";
-            var users = await JiraClient.RecentUsersAsync(_jira, _fields.Where(f => f.IsUser).Select(f => f.Id));
-            _note.Text = "";
+            var users = new Dictionary<string, List<JiraClient.JiraUser>>();
+            if (field.IsUser)
+            {
+                _note.Text = "사람 후보 불러오는 중…";
+                users = await JiraClient.RecentUsersAsync(_jira, new[] { field.Id });
+                _note.Text = "";
+            }
             // 지금 들어 있는 사람 이름 (후보에 없어도 이름으로 보이게)
             var names = new Dictionary<string, string>();
             foreach (var v in _values.Values)
@@ -454,13 +468,13 @@ internal sealed class JiraIssueDialog : Form
                     if (u is JsonObject uo && uo["accountId"] is JsonNode id && uo["displayName"] is JsonNode dn) names[id.ToString()] = dn.ToString();
 
             Dictionary<string, JsonNode> picked;
-            using (var dialog = new JiraCreateDialog(null, _jira, _fields, users, id => _values.GetValueOrDefault(id), names, _issue.Key) { TopMost = TopMost })
+            using (var dialog = new JiraCreateDialog(null, _jira, fields, users, id => _values.GetValueOrDefault(id), names, _issue.Key) { TopMost = TopMost })
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
                 picked = dialog.Values;
             }
             var changes = new Dictionary<string, JsonNode>();
-            foreach (var f in _fields)
+            foreach (var f in fields)
             {
                 var now = picked.GetValueOrDefault(f.Id);
                 if (JiraClient.FieldKey(now) != JiraClient.FieldKey(_values.GetValueOrDefault(f.Id))) changes[f.Id] = now; // null = 비우기
@@ -469,7 +483,7 @@ internal sealed class JiraIssueDialog : Form
             _note.Text = "항목 저장 중…";
             await JiraClient.SetFieldsAsync(_jira, _issue.Key, changes);
             await LoadFieldsAsync(); // 저장된 값으로 다시
-            string what = string.Join(", ", _fields.Where(f => changes.ContainsKey(f.Id)).Select(f => f.Name));
+            string what = field.Name;
             _note.Text = "항목 저장: " + what;
             Result = (Result.Length > 0 ? Result + " · " : $"Jira {_issue.Key} 저장: ") + what;
         }
@@ -478,7 +492,7 @@ internal sealed class JiraIssueDialog : Form
             _note.Text = "";
             MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
-        finally { _fieldsEdit.Enabled = true; }
+        finally { _editingField = false; }
     }
 
     private async Task LoadTransitionsAsync()
