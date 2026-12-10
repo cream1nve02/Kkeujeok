@@ -28,7 +28,8 @@ internal sealed class JiraIssueDialog : Form
     private readonly FlowLayoutPanel _files;
     private readonly Label _filesCaption;
     private readonly ToolTip _tips = new();
-    private readonly Label _fieldsView;   // 항목 지금 값 (담당자 · 카메라 …)
+    private readonly Panel _side;         // 오른쪽 항목 탭 (Jira 의 오른쪽 칸처럼)
+    private readonly Panel _fieldsList;   // 항목 지금 값 (담당자 · 카메라 …): 이름 / 값 줄
     private readonly Label _fieldsEdit;   // [항목 바꾸기…]
     private List<JiraClient.Field> _fields = new();
     private Dictionary<string, JsonNode> _values = new();
@@ -75,19 +76,19 @@ internal sealed class JiraIssueDialog : Form
         rows.Add(Frame(_status, 0));
 
         // 항목 (담당자 · AE 담당자 · 카메라 · 프레임그래버 …): 지금 값 + [항목 바꾸기…] (바로 저장)
-        rows.Add(Caption("항목"));
-        _fieldsView = new Label
-        {
-            Dock = DockStyle.Top, Height = 30, AutoSize = false, BackColor = Theme.Input, ForeColor = Theme.Text, Font = Theme.Body,
-            Text = "불러오는 중…", UseMnemonic = false,
-        };
-        rows.Add(_fieldsView);
-        _fieldsEdit = Chip("항목 바꾸기…", Theme.Accent, Theme.Surface);
+        // 항목 (담당자 · AE 담당자 · 카메라 · 프레임그래버 …)은 오른쪽 탭에: 지금 값 + [항목 바꾸기…] (바로 저장)
+        _fieldsList = new Panel { Dock = DockStyle.Top, Height = 30, BackColor = Theme.Background };
+        _fieldsEdit = Chip("항목 바꾸기…", Theme.Accent, Theme.Background);
         _fieldsEdit.Dock = DockStyle.Top;
         _fieldsEdit.AutoSize = false;
         _fieldsEdit.Visible = false;
         _fieldsEdit.Click += async (_, _) => await EditFieldsAsync();
-        rows.Add(_fieldsEdit);
+        var sideTitle = new Label { Text = "항목", Dock = DockStyle.Top, Height = 30, ForeColor = Theme.Text, Font = new Font(Theme.Body, FontStyle.Bold), Tag = CaptionTag };
+        _side = new Panel { Dock = DockStyle.Right, Width = 300, BackColor = Theme.Background, AutoScroll = true, Padding = new Padding(14, 8, 10, 8) };
+        UiFactory.AddDocked(_side, sideTitle, _fieldsEdit, _fieldsList);
+        Theme.UseDarkScrollBars(_side);
+        _side.Resize += (_, _) => LayoutFields();
+        ShowFieldMessage("불러오는 중…");
 
         // 설명 표: Jira 처럼 왼쪽 색 칸(항목) + 오른쪽 내용 (글머리표 · 실제 이미지)
         rows.Add(Caption("설명  ·  Enter = 다음 글머리표 · Tab / Shift+Tab = 단계 · 이미지는 끌거나 잘라 붙여서 옮기기, 지우면 설명에서 빠짐 (첨부파일은 남음)"));
@@ -152,7 +153,8 @@ internal sealed class JiraIssueDialog : Form
             BackColor = Theme.Background, Padding = new Padding(8, 6, 8, 6),
         };
         buttons.Controls.AddRange(new Control[] { close, _save, web, _note });
-        UiFactory.AddDocked(this, buttons, _body);
+        var sideLine = new Panel { Dock = DockStyle.Right, Width = 1, BackColor = Theme.Separator };
+        UiFactory.AddDocked(this, buttons, _side, sideLine, _body);
     }
 
     private static List<string> Lines(string text) =>
@@ -389,26 +391,50 @@ internal sealed class JiraIssueDialog : Form
         }
         catch (Exception ex)
         {
-            _fieldsView.Text = "항목을 불러오지 못했어요 · " + ex.Message;
-            SizeFieldsView();
+            ShowFieldMessage("항목을 불러오지 못했어요\n" + ex.Message);
         }
     }
 
-    /// <summary>값이 있는 항목만 "이름   값" 줄로.</summary>
+    /// <summary>값이 있는 항목만: 작은 회색 이름 / 그 아래 값.</summary>
     private void ShowFields()
     {
-        var lines = _fields.Select(f => (f.Name, Value: JiraClient.FieldText(_values.GetValueOrDefault(f.Id)).Replace("\n", " / ")))
+        var items = _fields.Select(f => (f.Name, Value: JiraClient.FieldText(_values.GetValueOrDefault(f.Id)).Replace("\n", " / ")))
                            .Where(x => x.Value.Length > 0).ToList();
-        _fieldsView.Text = lines.Count == 0 ? "(값이 있는 항목 없음)" : string.Join("\n", lines.Select(x => $"{x.Name}:  {x.Value}"));
-        SizeFieldsView();
+        if (items.Count == 0) { ShowFieldMessage("(값이 있는 항목 없음)"); return; }
+        _fieldsList.SuspendLayout();
+        foreach (Control c in _fieldsList.Controls) c.Dispose();
+        _fieldsList.Controls.Clear();
+        var labels = new List<Control>();
+        foreach (var (name, value) in items)
+        {
+            labels.Add(new Label { Text = name, Dock = DockStyle.Top, ForeColor = Theme.TextDim, Font = Theme.Small, UseMnemonic = false, Tag = "name" });
+            labels.Add(new Label { Text = value, Dock = DockStyle.Top, ForeColor = Theme.Text, Font = Theme.Body, UseMnemonic = false, Tag = "value" });
+        }
+        UiFactory.AddDocked(_fieldsList, labels.ToArray());
+        _fieldsList.ResumeLayout();
+        LayoutFields();
     }
 
-    private void SizeFieldsView()
+    private void ShowFieldMessage(string text)
     {
-        _fieldsView.Padding = new Padding(LogicalToDeviceUnits(8), LogicalToDeviceUnits(6), LogicalToDeviceUnits(8), LogicalToDeviceUnits(6));
-        int w = Math.Max(LogicalToDeviceUnits(200), _fieldsView.Width - _fieldsView.Padding.Horizontal);
-        var size = TextRenderer.MeasureText(_fieldsView.Text, _fieldsView.Font, new Size(w, int.MaxValue), TextFormatFlags.WordBreak);
-        _fieldsView.Height = size.Height + _fieldsView.Padding.Vertical + LogicalToDeviceUnits(2);
+        foreach (Control c in _fieldsList.Controls) c.Dispose();
+        _fieldsList.Controls.Clear();
+        _fieldsList.Controls.Add(new Label { Text = text, Dock = DockStyle.Top, ForeColor = Theme.TextDim, Font = Theme.Small, UseMnemonic = false, Tag = "value" });
+        LayoutFields();
+    }
+
+    /// <summary>오른쪽 탭 폭에 맞춰 이름/값 줄 높이(줄바꿈 포함)를 다시 잰다.</summary>
+    private void LayoutFields()
+    {
+        int w = Math.Max(LogicalToDeviceUnits(80), _side.ClientSize.Width - _side.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth);
+        int total = 0;
+        foreach (Control c in _fieldsList.Controls)
+        {
+            var size = TextRenderer.MeasureText(c.Text, c.Font, new Size(w, int.MaxValue), TextFormatFlags.WordBreak);
+            c.Height = size.Height + LogicalToDeviceUnits(Equals(c.Tag, "value") ? 10 : 2);
+            total += c.Height;
+        }
+        _fieldsList.Height = total + LogicalToDeviceUnits(4);
         _fieldsEdit.Height = TextRenderer.MeasureText("가", _fieldsEdit.Font).Height + _fieldsEdit.Padding.Vertical;
     }
 
@@ -544,7 +570,10 @@ internal sealed class JiraIssueDialog : Form
         base.OnLoad(e);
         ApplyHeights();
         var area = (Owner != null ? Screen.FromControl(Owner) : Screen.FromPoint(Cursor.Position)).WorkingArea;
-        int w = Math.Min(LogicalToDeviceUnits(760), area.Width - 40), h = Math.Min(LogicalToDeviceUnits(980), area.Height - 40);
+        // 오른쪽 항목 탭만큼 넓게 (화면이 좁으면 탭을 줄임)
+        int w = Math.Min(LogicalToDeviceUnits(1080), area.Width - 40), h = Math.Min(LogicalToDeviceUnits(980), area.Height - 40);
+        _side.Width = Math.Min(LogicalToDeviceUnits(300), w / 3);
+        _side.Padding = new Padding(LogicalToDeviceUnits(14), LogicalToDeviceUnits(8), LogicalToDeviceUnits(10), LogicalToDeviceUnits(8));
         MinimumSize = new Size(Math.Min(LogicalToDeviceUnits(420), w), Math.Min(LogicalToDeviceUnits(320), h));
         Bounds = new Rectangle(area.Left + (area.Width - w) / 2, area.Top + (area.Height - h) / 2, w, h);
     }
