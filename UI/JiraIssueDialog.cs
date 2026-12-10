@@ -53,7 +53,6 @@ internal sealed class JiraIssueDialog : Form
 
         var rows = new List<Control>();
 
-        // 상태 · 담당 · 우선순위 · 수정 시각
         // 담당자·우선순위는 오른쪽 항목 탭에 있으니 여기엔 키와 수정 시각만
         rows.Add(Caption(issue.Key + (issue.Updated != DateTime.MinValue ? $"  ·  {issue.Updated:MM'/'dd HH:mm} 수정" : "")));
 
