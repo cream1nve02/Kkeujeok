@@ -23,6 +23,10 @@ internal sealed class JiraIssueDialog : Form
     private readonly List<(string Label, List<string> Original, JiraTextEditor Editor)> _rows = new();
     private readonly Func<string, Task<byte[]>> _fetch; // 첨부파일 내용 받기 (시험 때 바꿔 끼울 수 있게)
     private List<JiraClient.Transition> _transitions = new();
+    private readonly List<(string Name, byte[] Bytes)> _pending = new(); // 저장할 때 올릴 첨부
+    private readonly FlowLayoutPanel _files;
+    private readonly Label _filesCaption;
+    private readonly ToolTip _tips = new();
 
     /// <summary>저장 후 일정 표 상태줄에 띄울 한 줄 (아무것도 안 바꿨으면 "").</summary>
     public string Result { get; private set; } = "";
@@ -75,6 +79,25 @@ internal sealed class JiraIssueDialog : Form
             if (section.Label.Length > 0) _rows.Add((section.Label, editor.GetLines(), editor));
         }
         rows.Add(new Panel { Dock = DockStyle.Top, Height = 6 });
+        foreach (var r in _rows) r.Editor.ImagePasted += image => AddPending($"캡처-{DateTime.Now:yyyyMMdd-HHmmss}.png", Png(image));
+
+        // 첨부파일: 목록(누르면 열기) + 추가(버튼 · 끌어다 놓기 · 캡처 붙여넣기) → 저장할 때 올림
+        _filesCaption = Caption("");
+        rows.Add(_filesCaption);
+        _files = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true,
+            BackColor = Theme.Surface, AllowDrop = true,
+        };
+        rows.Add(_files);
+        RefreshFiles();
+        // 파일 끌어다 놓기: 첨부 칸이나 창 빈 곳 어디든
+        foreach (Control target in new Control[] { _files, _filesCaption, this })
+        {
+            target.AllowDrop = true;
+            target.DragEnter += (_, e) => { if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true) e.Effect = DragDropEffects.Copy; };
+            target.DragDrop += (_, e) => { if (e.Data?.GetData(DataFormats.FileDrop) is string[] paths) AddFiles(paths); };
+        }
 
         // 댓글: 최근 것 보기 + 새 댓글
         rows.Add(Caption(issue.CommentTotal == 0 ? "댓글 없음"
@@ -177,6 +200,99 @@ internal sealed class JiraIssueDialog : Form
         }
     }
 
+    // ───────────────────────── 첨부파일 ─────────────────────────
+
+    private static byte[] Png(Image image)
+    {
+        using var ms = new MemoryStream();
+        image.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+        return ms.ToArray();
+    }
+
+    private static string SizeText(long bytes) =>
+        bytes >= 1 << 20 ? $"{bytes / 1048576.0:0.#}MB" : bytes >= 1024 ? $"{bytes / 1024.0:0}KB" : $"{bytes}B";
+
+    private void AddPending(string name, byte[] bytes)
+    {
+        _pending.Add((name, bytes));
+        RefreshFiles();
+    }
+
+    private void AddFiles(IEnumerable<string> paths)
+    {
+        foreach (var path in paths)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists) continue;
+                if (info.Length > 50L << 20) { MessageBox.Show(this, $"{info.Name}: 50MB 넘는 파일은 Jira 에서 올려 주세요.", Text); continue; }
+                _pending.Add((info.Name, File.ReadAllBytes(path)));
+            }
+            catch (Exception ex) { MessageBox.Show(this, $"{Path.GetFileName(path)}: {ex.Message}", Text); }
+        }
+        RefreshFiles();
+    }
+
+    /// <summary>첨부파일 칸을 다시 그린다: 있는 파일(누르면 열기) · 올릴 파일(누르면 빼기) · [+ 파일 추가].</summary>
+    private void RefreshFiles()
+    {
+        int count = _issue.Attachments.Count;
+        _filesCaption.Text = $"첨부파일 {count}개" + (_pending.Count > 0 ? $" · 올릴 파일 {_pending.Count}개 (저장할 때)" : "")
+                             + "  ·  누르면 열기 · 파일을 여기로 끌어다 놓거나 설명 칸에 캡처를 Ctrl+V";
+        _files.SuspendLayout();
+        foreach (Control c in _files.Controls) c.Dispose();
+        _files.Controls.Clear();
+        foreach (var a in _issue.Attachments)
+        {
+            var chip = Chip($"{a.Filename}  {SizeText(a.Size)}", Theme.Text, Theme.Input);
+            chip.Click += async (_, _) => await OpenAttachmentAsync(a);
+            _files.Controls.Add(chip);
+        }
+        foreach (var (name, bytes) in _pending.ToList())
+        {
+            var chip = Chip($"⬆ {name}  {SizeText(bytes.Length)}  ✕", Theme.Accent, Theme.Selected);
+            _tips.SetToolTip(chip, "저장할 때 올라가요 · 누르면 빼기");
+            chip.Click += (_, _) => { _pending.RemoveAll(p => p.Name == name && p.Bytes == bytes); RefreshFiles(); };
+            _files.Controls.Add(chip);
+        }
+        var add = Chip("+ 파일 추가", Theme.TextDim, Theme.Surface);
+        add.Click += (_, _) =>
+        {
+            using var pick = new OpenFileDialog { Multiselect = true, Title = "Jira 에 첨부할 파일" };
+            if (pick.ShowDialog(this) == DialogResult.OK) AddFiles(pick.FileNames);
+        };
+        _files.Controls.Add(add);
+        _files.ResumeLayout();
+    }
+
+    private Label Chip(string text, Color fore, Color back) => new()
+    {
+        Text = text, AutoSize = true, ForeColor = fore, BackColor = back, Cursor = Cursors.Hand, Font = Theme.Body,
+        Padding = new Padding(LogicalToDeviceUnits(8), LogicalToDeviceUnits(4), LogicalToDeviceUnits(8), LogicalToDeviceUnits(4)),
+        Margin = new Padding(0, 0, LogicalToDeviceUnits(6), LogicalToDeviceUnits(6)),
+    };
+
+    /// <summary>첨부파일을 임시 폴더에 받아 기본 프로그램으로 연다.</summary>
+    private async Task OpenAttachmentAsync(JiraClient.Attachment a)
+    {
+        try
+        {
+            _note.Text = $"받는 중… {a.Filename}";
+            string dir = Path.Combine(Path.GetTempPath(), "Kkeujeok", "jira", _issue.Key);
+            Directory.CreateDirectory(dir);
+            string path = Path.Combine(dir, string.Concat(a.Filename.Split(Path.GetInvalidFileNameChars())));
+            if (!File.Exists(path)) await File.WriteAllBytesAsync(path, await _fetch(a.Id));
+            _note.Text = "";
+            OpenUrl(path);
+        }
+        catch (Exception ex)
+        {
+            _note.Text = "";
+            MessageBox.Show(this, $"{a.Filename} 을(를) 받지 못했어요.\n{ex.Message}", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     // ───────────────────────── 저장 ─────────────────────────
 
     private async Task SaveAsync()
@@ -193,7 +309,7 @@ internal sealed class JiraIssueDialog : Form
         }
         var transition = _status.SelectedIndex > 0 ? _transitions[_status.SelectedIndex - 1] : null;
         string comment = _comment.Text.Trim();
-        if (!summaryChanged && rows.Count == 0 && transition == null && comment.Length == 0) { Close(); return; }
+        if (!summaryChanged && rows.Count == 0 && transition == null && comment.Length == 0 && _pending.Count == 0) { Close(); return; }
 
         _save.Enabled = false;
         _note.Text = "저장 중…";
@@ -208,6 +324,19 @@ internal sealed class JiraIssueDialog : Form
                 if (missing.Count > 0)
                     MessageBox.Show(this, $"설명 표에서 '{string.Join("', '", missing)}' 칸을 찾지 못해 그 칸은 저장하지 않았어요.", Text,
                                     MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            if (_pending.Count > 0)
+            {
+                int uploaded = 0;
+                foreach (var (name, bytes) in _pending.ToList())
+                {
+                    _note.Text = $"첨부 올리는 중… {name}";
+                    await JiraClient.UploadAttachmentAsync(_jira, _issue.Key, name, bytes);
+                    _pending.RemoveAt(0);
+                    uploaded++;
+                }
+                done.Add($"첨부 {uploaded}개");
+                RefreshFiles();
             }
             if (comment.Length > 0) { await JiraClient.AddCommentAsync(_jira, _issue.Key, comment); done.Add("댓글"); _comment.Clear(); }
             if (transition != null) { await JiraClient.TransitionAsync(_jira, _issue.Key, transition.Id); done.Add("상태 → " + transition.To); }

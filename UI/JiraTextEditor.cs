@@ -30,6 +30,9 @@ internal sealed class JiraTextEditor : RichTextBox
         HideSelection = true;
     }
 
+    /// <summary>밖에서 복사한 그림(캡처)을 붙여 넣었을 때. 칸 안에 넣지 않고 받는 쪽(첨부)으로 넘긴다.</summary>
+    public event Action<Image> ImagePasted;
+
     private int Step => LogicalToDeviceUnits(20);
 
     /// <summary>줄들로 내용을 채운다 ("[이미지 n]" 은 그림이 오기 전까지 글자로 둔다).</summary>
@@ -137,12 +140,14 @@ internal sealed class JiraTextEditor : RichTextBox
             e.SuppressKeyPress = e.Handled = true;
             return;
         }
-        // 붙여넣기: 이 칸들끼리 옮기는 그림(RTF)은 그대로, 그 밖은 글자만 (서식·외부 그림은 안 받음)
+        // 붙여넣기: 이 칸들끼리 옮기는 그림(RTF)은 그대로, 밖의 그림은 첨부로 넘기고, 그 밖은 글자만
         if ((e.Control && e.KeyCode == Keys.V) || (e.Shift && e.KeyCode == Keys.Insert))
         {
             e.SuppressKeyPress = e.Handled = true;
             if (Clipboard.ContainsText(TextDataFormat.Rtf) && Clipboard.GetText(TextDataFormat.Rtf).Contains(@"\picwgoal"))
                 SelectedRtf = Clipboard.GetText(TextDataFormat.Rtf);
+            else if (Clipboard.ContainsImage() && Clipboard.GetImage() is Image pasted)
+                ImagePasted?.Invoke(pasted);
             else if (Clipboard.ContainsText())
                 SelectedText = Clipboard.GetText().Replace("\r\n", "\n");
             return;

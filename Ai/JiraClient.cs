@@ -334,13 +334,35 @@ internal static class JiraClient
                                    List<DescSection> Sections, List<JsonNode> Media,
                                    List<IssueComment> Comments, int CommentTotal, List<Attachment> Attachments);
 
-    public sealed record Attachment(string Id, string Filename, string MimeType);
+    public sealed record Attachment(string Id, string Filename, string MimeType, long Size);
 
     /// <summary>설명 속 이미지(문서 조각)에 해당하는 첨부파일 (파일 이름으로 찾음, 없으면 null).</summary>
     public static Attachment AttachmentOf(IssueView issue, JsonNode media)
     {
         string name = Descendants(media).FirstOrDefault(n => Type(n) == "media")?["attrs"]?["alt"]?.ToString() ?? "";
         return name.Length == 0 ? null : issue.Attachments.FirstOrDefault(a => a.Filename == name);
+    }
+
+    /// <summary>이슈에 파일을 첨부한다 (이름, 내용).</summary>
+    public static async Task UploadAttachmentAsync(JiraSettings s, string key, string fileName, byte[] bytes, CancellationToken ct = default)
+    {
+        string token = Token;
+        if (token.Length == 0) throw new InvalidOperationException($"{TokenVariable} 환경 변수가 없습니다.");
+        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{s.BaseUrl}{Api(s)}/issue/{Uri.EscapeDataString(key)}/attachments");
+        request.Headers.Authorization = Cloud(s)
+            ? new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{s.Email}:{token}")))
+            : new AuthenticationHeaderValue("Bearer", token);
+        request.Headers.Add("X-Atlassian-Token", "no-check"); // 첨부 API 필수 머리말
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        var form = new MultipartFormDataContent();
+        var file = new ByteArrayContent(bytes);
+        file.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        form.Add(file, "file", fileName);
+        request.Content = form;
+        using var response = await http.SendAsync(request, ct);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"첨부를 올리지 못했습니다 ({(int)response.StatusCode}). {ErrorText(await response.Content.ReadAsStringAsync(ct))}".Trim());
     }
 
     /// <summary>첨부파일 내용 받기 (읽기만).</summary>
@@ -400,7 +422,8 @@ internal static class JiraClient
             Str(f?["assignee"]?["displayName"]), Str(f?["priority"]?["name"]), When(f?["updated"]),
             sections, media, comments, total,
             (f?["attachment"] as JsonArray ?? new JsonArray())
-                .Select(a => new Attachment(Str(a?["id"]), Str(a?["filename"]), Str(a?["mimeType"]))).ToList());
+                .Select(a => new Attachment(Str(a?["id"]), Str(a?["filename"]), Str(a?["mimeType"]),
+                                            a?["size"] is JsonValue sz && sz.TryGetValue(out long len) ? len : 0)).ToList());
     }
 
     // ───────────────────────── 이슈 고치기 ─────────────────────────
