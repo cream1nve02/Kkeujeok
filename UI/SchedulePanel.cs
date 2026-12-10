@@ -969,7 +969,8 @@ internal sealed class SchedulePanel : Panel
         }
         _status.Text = $"Jira {item.JiraKey} · {issue.Status}";
         using var dialog = new JiraIssueDialog(jira, issue) { TopMost = FindForm()?.TopMost ?? false };
-        if (dialog.ShowDialog(FindForm()) == DialogResult.OK && dialog.Result.Length > 0) _status.Text = dialog.Result;
+        dialog.ShowDialog(FindForm());
+        if (dialog.Result.Length > 0) _status.Text = dialog.Result; // 항목은 바로 저장되므로 닫기로 끝내도 알림
     }
 
     private async void AddJiraProgress(EvalItem item)

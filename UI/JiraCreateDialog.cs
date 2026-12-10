@@ -26,17 +26,19 @@ internal sealed class JiraCreateDialog : Form
     private readonly Panel _body;
     private UserBox _activeUserBox;
 
-    /// <param name="last">칸 id → 지난번에 넣은 값 (없으면 null)</param>
+    /// <param name="last">칸 id → 처음 넣어 둘 값 (만들 때 = 지난번 값, 고칠 때 = 지금 값, 없으면 null)</param>
+    /// <param name="editKey">이미 있는 이슈의 항목 고치기면 그 키 (요약·설명 칸 없이 항목 칸만)</param>
     public JiraCreateDialog(EvalItem item, JiraSettings jira, List<JiraClient.Field> fields,
                             Dictionary<string, List<JiraClient.JiraUser>> users, Func<string, JsonNode> last,
-                            IReadOnlyDictionary<string, string> knownNames)
+                            IReadOnlyDictionary<string, string> knownNames, string editKey = null)
     {
+        bool editing = editKey != null;
         _jira = jira;
         _knownNames = knownNames;
         _suggest.Picked += name => _activeUserBox?.Accept(name);
         // 칸 높이는 글씨 높이로 계산하므로 자동 배율은 끈다 (이중 배율·잘림 방지)
         AutoScaleMode = AutoScaleMode.None;
-        Text = $"Jira 이슈 만들기 · {jira.ProjectKey} / {jira.IssueType}";
+        Text = editing ? $"Jira {editKey} 항목 바꾸기" : $"Jira 이슈 만들기 · {jira.ProjectKey} / {jira.IssueType}";
         BackColor = Theme.Surface;
         ForeColor = Theme.Text;
         Font = Theme.Body;
@@ -47,16 +49,16 @@ internal sealed class JiraCreateDialog : Form
         ClientSize = new Size(760, 980); // 실제 크기는 OnLoad 에서 화면 배율에 맞춰 다시 정하고, 화면보다 크면 줄인다
         MinimumSize = new Size(LogicalToDeviceUnits(480), LogicalToDeviceUnits(400));
 
-        var rows = new List<Control> { Caption("요약 *") };
+        var rows = new List<Control>();
         _summary = new TextBox
         {
-            Text = item.FullName, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None,
+            Text = editing ? editKey : item.FullName, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None,
             BackColor = Theme.Input, ForeColor = Theme.Text, Font = Theme.Body,
         };
-        rows.Add(Frame(_summary, Lines(1)));
+        if (!editing) { rows.Add(Caption("요약 *")); rows.Add(Frame(_summary, Lines(1))); }
 
-        // 설명 표: Jira 이슈 양식과 같은 항목. 줄마다 글머리표 하나.
-        foreach (var r in DefaultRows(item))
+        // 설명 표: Jira 이슈 양식과 같은 항목. 줄마다 글머리표 하나. (고칠 때는 이슈 창에서 직접)
+        foreach (var r in editing ? Enumerable.Empty<JiraClient.DescriptionRow>() : DefaultRows(item))
         {
             var box = new TextBox
             {
@@ -91,7 +93,7 @@ internal sealed class JiraCreateDialog : Form
         body.Scroll += (_, _) => _suggest.Close(); // 목록이 칸에서 떨어져 떠 있지 않게
         body.MouseWheel += (_, _) => _suggest.Close();
 
-        var ok = Button("만들기", Theme.Accent);
+        var ok = Button(editing ? "저장" : "만들기", Theme.Accent);
         var cancel = Button("취소", Theme.TextDim);
         cancel.DialogResult = DialogResult.Cancel;
         ok.Click += (_, _) => { if (Validate(out string missing)) DialogResult = DialogResult.OK; else ShowMissing(missing); };
@@ -174,7 +176,7 @@ internal sealed class JiraCreateDialog : Form
     {
         base.OnShown(e);
         _summary.Focus();
-        if (_summary.Parent?.Parent is ScrollableControl body) body.AutoScrollPosition = Point.Empty; // 맨 위부터 보이게
+        _body.AutoScrollPosition = Point.Empty; // 맨 위부터 보이게
         _summary.SelectionStart = _summary.TextLength;
     }
 
@@ -255,7 +257,7 @@ internal sealed class JiraCreateDialog : Form
                 {
                     Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, Multiline = multi,
                     BackColor = Theme.Input, ForeColor = Theme.Text, Font = Theme.Body,
-                    Text = initial is JsonValue ? initial.ToString() : "",
+                    Text = initial is JsonValue ? initial.ToString() : JiraClient.FieldText(initial).Replace("\n", "\r\n"),
                 };
         }
         return null;

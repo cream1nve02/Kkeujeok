@@ -72,23 +72,86 @@ internal static class JiraClient
         {
             string id = f?["fieldId"]?.GetValue<string>() ?? f?["key"]?.GetValue<string>() ?? "";
             if (id.Length == 0 || Skipped.Contains(id)) continue;
-            var schema = f["schema"];
-            fields.Add(new Field
-            {
-                Id = id,
-                Name = f["name"]?.GetValue<string>() ?? id,
-                Required = f["required"]?.GetValue<bool>() == true,
-                Type = schema?["type"]?.GetValue<string>() ?? "",
-                Items = schema?["items"]?.GetValue<string>() ?? "",
-                Custom = schema?["custom"]?.GetValue<string>() ?? "",
-                Choices = (f["allowedValues"]?.AsArray() ?? new JsonArray())
-                    .Select(v => new Choice(v?["id"]?.ToString() ?? "", v?["value"]?.GetValue<string>() ?? v?["name"]?.GetValue<string>() ?? ""))
-                    .Where(c => c.Id.Length > 0).ToList(),
-                Default = f["hasDefaultValue"]?.GetValue<bool>() == true ? f["defaultValue"]?.DeepClone() : null,
-            });
+            fields.Add(ParseField(id, f));
         }
         return fields.OrderByDescending(f => f.Required).ToList();
     }
+
+    private static Field ParseField(string id, JsonNode f)
+    {
+        var schema = f["schema"];
+        return new Field
+        {
+            Id = id,
+            Name = f["name"]?.GetValue<string>() ?? id,
+            Required = f["required"]?.GetValue<bool>() == true,
+            Type = schema?["type"]?.GetValue<string>() ?? "",
+            Items = schema?["items"]?.GetValue<string>() ?? "",
+            Custom = schema?["custom"]?.GetValue<string>() ?? "",
+            Choices = (f["allowedValues"]?.AsArray() ?? new JsonArray())
+                .Select(v => new Choice(v?["id"]?.ToString() ?? "", v?["value"]?.GetValue<string>() ?? v?["name"]?.GetValue<string>() ?? ""))
+                .Where(c => c.Id.Length > 0).ToList(),
+            Default = f["hasDefaultValue"]?.GetValue<bool>() == true ? f["defaultValue"]?.DeepClone() : null,
+        };
+    }
+
+    // ───────────────────────── 이슈 항목 (담당자·카메라 …) ─────────────────────────
+
+    /// <summary>이미 있는 이슈에서 고칠 수 있는 항목들(editmeta)과 지금 값. 요약·설명·상태·첨부 등은 이슈 창이 따로 다룬다.</summary>
+    public static async Task<(List<Field> Fields, Dictionary<string, JsonNode> Values)> EditFieldsAsync(JiraSettings s, string key, CancellationToken ct = default)
+    {
+        string path = $"{Api(s)}/issue/{Uri.EscapeDataString(key)}";
+        var meta = await GetAsync(s, path + "/editmeta", ct);
+        var fields = new List<Field>();
+        foreach (var (id, f) in meta?["fields"] as JsonObject ?? new JsonObject())
+        {
+            if (f == null || Skipped.Contains(id) || EditSkipped.Contains(id)) continue;
+            bool settable = (f["operations"] as JsonArray)?.Any(o => o?.ToString() == "set") ?? true;
+            if (settable) fields.Add(ParseField(id, f));
+        }
+        var values = new Dictionary<string, JsonNode>();
+        if (fields.Count > 0)
+        {
+            var issue = await GetAsync(s, path + "?fields=" + string.Join(",", fields.Select(f => f.Id)), ct);
+            foreach (var f in fields)
+                if (issue?["fields"]?[f.Id] is JsonNode v) values[f.Id] = v.DeepClone();
+        }
+        return (fields.OrderByDescending(f => f.Required).ToList(), values);
+    }
+
+    private static readonly HashSet<string> EditSkipped = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "comment", "status", "resolution", "environment", "labels", "issuetype", "timetracking", "worklog", "watches", "votes",
+    };
+
+    public static Task SetFieldsAsync(JiraSettings s, string key, IReadOnlyDictionary<string, JsonNode> values, CancellationToken ct = default)
+    {
+        var fields = new JsonObject();
+        foreach (var (id, v) in values) fields[id] = v?.DeepClone();
+        return SendAsync(s, HttpMethod.Put, $"{Api(s)}/issue/{Uri.EscapeDataString(key)}", new JsonObject { ["fields"] = fields }, ct);
+    }
+
+    /// <summary>항목 값을 사람이 읽는 글로 (이름 · 선택값 · 날짜 …, 여러 개는 쉼표).</summary>
+    public static string FieldText(JsonNode v) => v switch
+    {
+        null => "",
+        JsonArray arr => string.Join(", ", arr.Select(FieldText).Where(t => t.Length > 0)),
+        JsonObject o when Type(o) == "doc" => string.Join("\n", BodyLines(o)), // 여러 줄 글 칸 (문서 형식)
+        JsonObject o => (o["displayName"] ?? o["value"] ?? o["name"] ?? o["key"])?.ToString() ?? "",
+        JsonValue val => val.ToString() switch { "True" or "true" => "예", "False" or "false" => "아니요", var t => t },
+        _ => "",
+    };
+
+    /// <summary>두 값이 같은지 비교용 열쇠 (사람 = accountId, 선택 = id, 그 밖은 글).</summary>
+    public static string FieldKey(JsonNode v) => v switch
+    {
+        null => "",
+        JsonArray arr => string.Join("|", arr.Select(FieldKey).Where(t => t.Length > 0).OrderBy(t => t)),
+        JsonObject o when Type(o) == "doc" => string.Join("\n", BodyLines(o).Select(l => l.Trim()).Where(l => l.Length > 0)),
+        JsonObject o => (o["accountId"] ?? o["id"] ?? o["name"] ?? o["value"])?.ToString() ?? "",
+        JsonValue val => val.ToString(),
+        _ => "",
+    };
 
     /// <summary>프로젝트 최근 이슈에서 사람 칸마다 들어갔던 사람들 (많이 나온 순).</summary>
     public static async Task<Dictionary<string, List<JiraUser>>> RecentUsersAsync(JiraSettings s, IEnumerable<string> fieldIds, CancellationToken ct = default)

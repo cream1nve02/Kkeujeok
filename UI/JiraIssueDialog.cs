@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Kkeujeok.Ai;
 using Kkeujeok.Model;
 using Kkeujeok.Native;
@@ -27,6 +28,10 @@ internal sealed class JiraIssueDialog : Form
     private readonly FlowLayoutPanel _files;
     private readonly Label _filesCaption;
     private readonly ToolTip _tips = new();
+    private readonly Label _fieldsView;   // 항목 지금 값 (담당자 · 카메라 …)
+    private readonly Label _fieldsEdit;   // [항목 바꾸기…]
+    private List<JiraClient.Field> _fields = new();
+    private Dictionary<string, JsonNode> _values = new();
 
     /// <summary>저장 후 일정 표 상태줄에 띄울 한 줄 (아무것도 안 바꿨으면 "").</summary>
     public string Result { get; private set; } = "";
@@ -68,6 +73,21 @@ internal sealed class JiraIssueDialog : Form
         _status.SelectedIndex = 0;
         _status.Enabled = false; // 갈 수 있는 상태를 불러온 뒤에
         rows.Add(Frame(_status, 0));
+
+        // 항목 (담당자 · AE 담당자 · 카메라 · 프레임그래버 …): 지금 값 + [항목 바꾸기…] (바로 저장)
+        rows.Add(Caption("항목"));
+        _fieldsView = new Label
+        {
+            Dock = DockStyle.Top, Height = 30, AutoSize = false, BackColor = Theme.Input, ForeColor = Theme.Text, Font = Theme.Body,
+            Text = "불러오는 중…", UseMnemonic = false,
+        };
+        rows.Add(_fieldsView);
+        _fieldsEdit = Chip("항목 바꾸기…", Theme.Accent, Theme.Surface);
+        _fieldsEdit.Dock = DockStyle.Top;
+        _fieldsEdit.AutoSize = false;
+        _fieldsEdit.Visible = false;
+        _fieldsEdit.Click += async (_, _) => await EditFieldsAsync();
+        rows.Add(_fieldsEdit);
 
         // 설명 표: Jira 처럼 왼쪽 색 칸(항목) + 오른쪽 내용 (글머리표 · 실제 이미지)
         rows.Add(Caption("설명  ·  Enter = 다음 글머리표 · Tab / Shift+Tab = 단계 · 이미지는 끌거나 잘라 붙여서 옮기기, 지우면 설명에서 빠짐 (첨부파일은 남음)"));
@@ -353,6 +373,88 @@ internal sealed class JiraIssueDialog : Form
         DialogResult = DialogResult.OK;
     }
 
+    // ───────────────────────── 항목 ─────────────────────────
+
+    private async Task LoadFieldsAsync()
+    {
+        try
+        {
+            (_fields, _values) = await JiraClient.EditFieldsAsync(_jira, _issue.Key);
+            // 이슈 만들기와 같은 칸만 (profile.json 의 Jira.ShowFields), 담당자와 값이 든 칸은 늘 보임
+            _fields = _fields.Where(f => f.Required || _jira.ShowFields.Count == 0 || _jira.ShowFields.Contains(f.Id)
+                                         || f.Id == "assignee" || _values.ContainsKey(f.Id))
+                             .Where(f => !_jira.ExtraFields.ContainsKey(f.Id)).ToList();
+            _fieldsEdit.Visible = _fields.Count > 0;
+            ShowFields();
+        }
+        catch (Exception ex)
+        {
+            _fieldsView.Text = "항목을 불러오지 못했어요 · " + ex.Message;
+            SizeFieldsView();
+        }
+    }
+
+    /// <summary>값이 있는 항목만 "이름   값" 줄로.</summary>
+    private void ShowFields()
+    {
+        var lines = _fields.Select(f => (f.Name, Value: JiraClient.FieldText(_values.GetValueOrDefault(f.Id)).Replace("\n", " / ")))
+                           .Where(x => x.Value.Length > 0).ToList();
+        _fieldsView.Text = lines.Count == 0 ? "(값이 있는 항목 없음)" : string.Join("\n", lines.Select(x => $"{x.Name}:  {x.Value}"));
+        SizeFieldsView();
+    }
+
+    private void SizeFieldsView()
+    {
+        _fieldsView.Padding = new Padding(LogicalToDeviceUnits(8), LogicalToDeviceUnits(6), LogicalToDeviceUnits(8), LogicalToDeviceUnits(6));
+        int w = Math.Max(LogicalToDeviceUnits(200), _fieldsView.Width - _fieldsView.Padding.Horizontal);
+        var size = TextRenderer.MeasureText(_fieldsView.Text, _fieldsView.Font, new Size(w, int.MaxValue), TextFormatFlags.WordBreak);
+        _fieldsView.Height = size.Height + _fieldsView.Padding.Vertical + LogicalToDeviceUnits(2);
+        _fieldsEdit.Height = TextRenderer.MeasureText("가", _fieldsEdit.Font).Height + _fieldsEdit.Padding.Vertical;
+    }
+
+    /// <summary>[항목 바꾸기…]: 이슈 만들기와 같은 입력 칸(사람 검색 · 목록 검색)으로 고치고, 바뀐 항목만 바로 저장.</summary>
+    private async Task EditFieldsAsync()
+    {
+        _fieldsEdit.Enabled = false;
+        try
+        {
+            _note.Text = "사람 후보 불러오는 중…";
+            var users = await JiraClient.RecentUsersAsync(_jira, _fields.Where(f => f.IsUser).Select(f => f.Id));
+            _note.Text = "";
+            // 지금 들어 있는 사람 이름 (후보에 없어도 이름으로 보이게)
+            var names = new Dictionary<string, string>();
+            foreach (var v in _values.Values)
+                foreach (var u in v is JsonArray arr ? arr.ToList() : new List<JsonNode> { v })
+                    if (u is JsonObject uo && uo["accountId"] is JsonNode id && uo["displayName"] is JsonNode dn) names[id.ToString()] = dn.ToString();
+
+            Dictionary<string, JsonNode> picked;
+            using (var dialog = new JiraCreateDialog(null, _jira, _fields, users, id => _values.GetValueOrDefault(id), names, _issue.Key) { TopMost = TopMost })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                picked = dialog.Values;
+            }
+            var changes = new Dictionary<string, JsonNode>();
+            foreach (var f in _fields)
+            {
+                var now = picked.GetValueOrDefault(f.Id);
+                if (JiraClient.FieldKey(now) != JiraClient.FieldKey(_values.GetValueOrDefault(f.Id))) changes[f.Id] = now; // null = 비우기
+            }
+            if (changes.Count == 0) return;
+            _note.Text = "항목 저장 중…";
+            await JiraClient.SetFieldsAsync(_jira, _issue.Key, changes);
+            await LoadFieldsAsync(); // 저장된 값으로 다시
+            string what = string.Join(", ", _fields.Where(f => changes.ContainsKey(f.Id)).Select(f => f.Name));
+            _note.Text = "항목 저장: " + what;
+            Result = (Result.Length > 0 ? Result + " · " : $"Jira {_issue.Key} 저장: ") + what;
+        }
+        catch (Exception ex)
+        {
+            _note.Text = "";
+            MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally { _fieldsEdit.Enabled = true; }
+    }
+
     private async Task LoadTransitionsAsync()
     {
         try
@@ -458,7 +560,7 @@ internal sealed class JiraIssueDialog : Form
         base.OnShown(e);
         _body.AutoScrollPosition = Point.Empty;
         _summary.SelectionStart = _summary.TextLength;
-        await Task.WhenAll(LoadTransitionsAsync(), LoadImagesAsync());
+        await Task.WhenAll(LoadTransitionsAsync(), LoadImagesAsync(), LoadFieldsAsync());
     }
 
     protected override void OnHandleCreated(EventArgs e)
