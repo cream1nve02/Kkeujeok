@@ -6,12 +6,11 @@ namespace Kkeujeok.UI;
 
 /// <summary>
 /// 만든 Jira 이슈를 이 창에서 보고 고친다: 요약 · 상태 · 설명 표의 칸(증상/환경/진행/원인/해결) · 댓글.
-/// [저장]은 바뀐 것만 Jira 에 보낸다 (설명은 고친 칸만, 칸 안 이미지는 그대로).
+/// [저장]은 바뀐 것만 Jira 에 보낸다 (설명은 고친 칸만, 이미지는 [이미지 n] 줄 자리에).
 /// </summary>
 internal sealed class JiraIssueDialog : Form
 {
     private const string CaptionTag = "caption";
-    private const string ImageLine = "[이미지]";
 
     private readonly JiraSettings _jira;
     private readonly JiraClient.IssueView _issue;
@@ -64,12 +63,13 @@ internal sealed class JiraIssueDialog : Form
         _status.Enabled = false; // 갈 수 있는 상태를 불러온 뒤에
         rows.Add(Frame(_status, 0));
 
-        // 설명 표: 칸마다 한 줄 = 글머리표 하나, 앞에 공백 = 아래 단계
+        // 설명 표: 칸마다 한 줄 = 글머리표 하나, 앞에 공백 = 아래 단계, [이미지 n] = 그 자리에 이미지
+        if (issue.Media.Count > 0)
+            rows.Add(Caption("[이미지 n] 줄을 옮기면 그 자리로 (다른 칸으로도) · 지우면 설명에서 빠짐 (첨부파일은 남음)"));
         foreach (var (label, lines) in issue.Sections)
         {
-            int images = lines.Count(l => l.Trim() == ImageLine);
-            string text = string.Join("\r\n", lines.Where(l => l.Trim() != ImageLine).Select(EditLine));
-            rows.Add(Caption((label.Length > 0 ? label : "설명 (표 밖)") + (images > 0 ? $"  ·  이미지 {images}개 (그대로 둠)" : "")));
+            string text = string.Join("\r\n", lines.Select(EditLine));
+            rows.Add(Caption(label.Length > 0 ? label : "설명 (표 밖)"));
             var box = Box(text, multiline: true);
             box.ReadOnly = label.Length == 0; // 표 밖 글은 보기만 (어느 칸인지 알 수 없어서)
             rows.Add(Frame(box, Math.Clamp(box.Lines.Length + 1, 2, 10)));
@@ -145,7 +145,7 @@ internal sealed class JiraIssueDialog : Form
         {
             if (summaryChanged || rows.Count > 0)
             {
-                var missing = await JiraClient.UpdateIssueAsync(_jira, _issue.Key, summaryChanged ? summary : null, rows);
+                var missing = await JiraClient.UpdateIssueAsync(_jira, _issue.Key, summaryChanged ? summary : null, rows, _issue.Media);
                 if (summaryChanged) done.Add("요약");
                 done.AddRange(rows.Keys.Except(missing));
                 if (missing.Count > 0)

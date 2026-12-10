@@ -325,10 +325,25 @@ internal static class JiraClient
 
     public sealed record IssueComment(string Author, DateTime Created, string Text);
 
-    /// <summary>이슈 보기 창에 쓰는 내용. Sections = 설명 표의 (항목, 줄들), 표 밖 글은 항목 이름 "".</summary>
+    /// <summary>
+    /// 이슈 보기 창에 쓰는 내용. Sections = 설명 표의 (항목, 줄들), 표 밖 글은 항목 이름 "".
+    /// 설명 속 이미지는 줄에 "[이미지 n]" 으로 나오고, Media[n-1] 이 그 이미지(문서 조각)다. 저장할 때 이 번호로 다시 놓는다.
+    /// </summary>
     public sealed record IssueView(string Key, string Summary, string Status, string StatusCategory,
                                    string Assignee, string Priority, DateTime Updated,
-                                   List<(string Label, List<string> Lines)> Sections, List<IssueComment> Comments, int CommentTotal);
+                                   List<(string Label, List<string> Lines)> Sections, List<JsonNode> Media,
+                                   List<IssueComment> Comments, int CommentTotal);
+
+    private static readonly System.Text.RegularExpressions.Regex ImageLineRx = new(@"^\s*\[이미지 (\d+)\]\s*$");
+
+    /// <summary>"[이미지 3]" 같은 줄이면 번호(1부터), 아니면 0.</summary>
+    public static int ImageNumber(string line)
+    {
+        var m = ImageLineRx.Match(line);
+        return m.Success && int.TryParse(m.Groups[1].Value, out int n) ? n : 0;
+    }
+
+    public static string ImageLine(int number) => $"[이미지 {number}]";
 
     /// <summary>이슈를 읽기만 한다 (요약·상태·담당·설명·최근 댓글).</summary>
     public static async Task<IssueView> GetIssueAsync(JiraSettings s, string key, CancellationToken ct = default)
@@ -345,7 +360,8 @@ internal static class JiraClient
         string Str(JsonNode n) => n is JsonValue v && v.TryGetValue(out string t) ? t : "";
         DateTime When(JsonNode n) => DateTime.TryParse(Str(n), out var d) ? d : DateTime.MinValue;
 
-        var sections = DescriptionSections(f?["description"]);
+        var media = new List<JsonNode>();
+        var sections = DescriptionSections(f?["description"], media);
         var all = f?["comment"]?["comments"] as JsonArray ?? new JsonArray();
         var comments = all.TakeLast(5).Select(c => new IssueComment(
             Str(c?["author"]?["displayName"]), When(c?["created"]),
@@ -355,7 +371,7 @@ internal static class JiraClient
         return new IssueView(Str(issue?["key"]).Length > 0 ? Str(issue?["key"]) : key, Str(f?["summary"]),
             Str(f?["status"]?["name"]), Str(f?["status"]?["statusCategory"]?["key"]),
             Str(f?["assignee"]?["displayName"]), Str(f?["priority"]?["name"]), When(f?["updated"]),
-            sections, comments, total);
+            sections, media, comments, total);
     }
 
     // ───────────────────────── 이슈 고치기 ─────────────────────────
@@ -381,11 +397,12 @@ internal static class JiraClient
 
     /// <summary>
     /// 요약(null = 그대로)과 설명 표의 칸들(항목 → 줄들)을 고친다. 설명은 저장 직전에 다시 읽어서
-    /// 고친 칸만 바꾸므로 그사이 웹에서 바뀐 다른 칸은 지켜진다. 칸 안의 이미지는 그대로 남긴다.
+    /// 고친 칸만 바꾸므로 그사이 웹에서 바뀐 다른 칸은 지켜진다. 이미지는 줄 속 "[이미지 n]" 자리에 놓는다 (media = 열 때 읽은 이미지들).
     /// 반환: 표에서 못 찾은 항목들.
     /// </summary>
     public static async Task<List<string>> UpdateIssueAsync(JiraSettings s, string key, string summary,
-                                                            IReadOnlyDictionary<string, List<string>> rows, CancellationToken ct = default)
+                                                            IReadOnlyDictionary<string, List<string>> rows,
+                                                            IReadOnlyList<JsonNode> media = null, CancellationToken ct = default)
     {
         string path = $"{Api(s)}/issue/{Uri.EscapeDataString(key)}";
         var fields = new JsonObject();
@@ -399,7 +416,7 @@ internal static class JiraClient
             else
             {
                 foreach (var (label, lines) in rows)
-                    if (!ReplaceRow(doc, label, lines)) missing.Add(label);
+                    if (!ReplaceRow(doc, label, lines, media)) missing.Add(label);
                 fields["description"] = doc.DeepClone();
             }
         }
@@ -408,10 +425,11 @@ internal static class JiraClient
     }
 
     /// <summary>
-    /// 표에서 첫 칸이 label 인 줄의 둘째 칸 내용을 lines(글머리표)로 바꾼다. 칸에 있던 이미지는 뒤에 그대로 붙인다.
-    /// 앞에 공백이 있는 줄은 바로 위 글머리표 아래 단계로.
+    /// 표에서 첫 칸이 label 인 줄의 둘째 칸 내용을 lines 로 바꾼다. 글은 글머리표(앞에 공백 = 아래 단계),
+    /// "[이미지 n]" 줄은 media[n-1] 이미지를 그 자리에. 줄에 없는 이미지는 이 칸에서 빠진다 (첨부파일은 이슈에 남음).
+    /// media 가 null 이면 칸에 있던 이미지를 뒤에 그대로 붙인다.
     /// </summary>
-    public static bool ReplaceRow(JsonNode doc, string label, IReadOnlyList<string> lines)
+    public static bool ReplaceRow(JsonNode doc, string label, IReadOnlyList<string> lines, IReadOnlyList<JsonNode> media = null)
     {
         foreach (var row in Descendants(doc).Where(n => Type(n) == "tableRow"))
         {
@@ -419,11 +437,19 @@ internal static class JiraClient
             if (cells == null || cells.Count < 2 || cells.All(c => Type(c) == "tableHeader")) continue;
             if (InlineText(cells[0]).Trim() != label) continue;
 
-            var media = Descendants(cells[1]).Where(n => Type(n) is "mediaSingle" or "mediaGroup").Select(n => n.DeepClone()).ToList();
             var content = new JsonArray();
-            var clean = lines.Where(l => l.Trim().Length > 0).ToList();
-            if (clean.Count > 0) content.Add(NestedBullets(clean));
-            foreach (var m in media) content.Add(m);
+            var text = new List<string>(); // 이미지 사이의 글 줄들 → 글머리표 목록 하나
+            void FlushText() { if (text.Count > 0) { content.Add(NestedBullets(text)); text = new List<string>(); } }
+            foreach (var line in lines.Where(l => l.Trim().Length > 0))
+            {
+                int n = media == null ? 0 : ImageNumber(line);
+                if (n >= 1 && n <= media.Count) { FlushText(); content.Add(media[n - 1].DeepClone()); }
+                else text.Add(line);
+            }
+            FlushText();
+            if (media == null)
+                foreach (var m in Descendants(cells[1]).Where(n => Type(n) is "mediaSingle" or "mediaGroup").ToList())
+                    content.Add(m.DeepClone());
             if (content.Count == 0) content.Add(new JsonObject { ["type"] = "paragraph" });
             cells[1]!["content"] = content;
             return true;
@@ -450,7 +476,7 @@ internal static class JiraClient
     }
 
     /// <summary>설명 → (항목, 줄들). 표의 줄마다 첫 칸 = 항목, 둘째 칸 = 줄들. Server(위키 글)는 통째로 한 묶음.</summary>
-    private static List<(string Label, List<string> Lines)> DescriptionSections(JsonNode doc)
+    private static List<(string Label, List<string> Lines)> DescriptionSections(JsonNode doc, List<JsonNode> media)
     {
         var result = new List<(string, List<string>)>();
         if (doc is JsonValue wiki) { result.Add(("", wiki.ToString().Replace("\r\n", "\n").Split('\n').ToList())); return result; }
@@ -459,14 +485,14 @@ internal static class JiraClient
         var loose = new List<string>();
         foreach (var block in doc["content"] as JsonArray ?? new JsonArray())
         {
-            if (Type(block) != "table") { loose.AddRange(BlockLines(block, 0)); continue; }
+            if (Type(block) != "table") { loose.AddRange(BlockLines(block, 0, media)); continue; }
             foreach (var row in Descendants(block).Where(n => Type(n) == "tableRow"))
             {
                 var cells = (row["content"] as JsonArray)?.Where(c => Type(c) is "tableCell" or "tableHeader").ToList();
                 if (cells == null || cells.Count == 0) continue;
                 if (cells.All(c => Type(c) == "tableHeader")) continue; // "항목 | 설명" 머리줄
                 string label = InlineText(cells[0]).Trim();
-                var lines = cells.Skip(1).SelectMany(c => BlockLines(c, 0)).ToList();
+                var lines = cells.Skip(1).SelectMany(c => BlockLines(c, 0, media)).ToList();
                 result.Add((label, lines));
             }
         }
@@ -478,8 +504,8 @@ internal static class JiraClient
         body is JsonValue v ? v.ToString().Replace("\r\n", "\n").Split('\n').ToList()
                             : (body?["content"] as JsonArray ?? new JsonArray()).SelectMany(b => BlockLines(b, 0)).ToList();
 
-    /// <summary>문서 덩어리 → 화면용 줄. 글머리표는 "• ", 이미지는 [이미지].</summary>
-    private static IEnumerable<string> BlockLines(JsonNode n, int depth)
+    /// <summary>문서 덩어리 → 화면용 줄. 글머리표는 "• ", 이미지는 media 에 모으고 "[이미지 n]" (media 가 null 이면 "[이미지]").</summary>
+    private static IEnumerable<string> BlockLines(JsonNode n, int depth, List<JsonNode> media = null)
     {
         switch (Type(n))
         {
@@ -498,20 +524,22 @@ internal static class JiraClient
                         first = false;
                         continue;
                     }
-                    foreach (var l in BlockLines(child, depth + 1)) yield return l;
+                    foreach (var l in BlockLines(child, depth + 1, media)) yield return l;
                 }
                 break;
             case "mediaSingle":
             case "mediaGroup":
             case "media":
-                yield return new string(' ', depth * 2) + "[이미지]";
+                if (media == null) { yield return new string(' ', depth * 2) + "[이미지]"; break; }
+                media.Add(n.DeepClone());
+                yield return new string(' ', depth * 2) + ImageLine(media.Count);
                 break;
             case "rule":
                 break;
             default: // doc, bulletList, orderedList, panel, tableCell, blockquote, codeBlock …
                 if (Type(n) == "codeBlock") { foreach (var l in InlineText(n).Split('\n')) yield return l; break; }
                 foreach (var child in n["content"] as JsonArray ?? new JsonArray())
-                    foreach (var l in BlockLines(child, depth)) yield return l;
+                    foreach (var l in BlockLines(child, depth, media)) yield return l;
                 break;
         }
     }
