@@ -77,7 +77,7 @@ internal sealed class JiraIssueDialog : Form
         // 항목 (담당자 · AE 담당자 · 카메라 · 프레임그래버 …): 지금 값 + [항목 바꾸기…] (바로 저장)
         // 항목 (담당자 · AE 담당자 · 카메라 · 프레임그래버 …)은 오른쪽 탭에: 지금 값 + [항목 바꾸기…] (바로 저장)
         _fieldsList = new Panel { Dock = DockStyle.Top, Height = 30, BackColor = Theme.Background };
-        var sideTitle = new Label { Text = "항목  · 더블클릭해서 바꾸기", Dock = DockStyle.Top, Height = 30, ForeColor = Theme.Text, Font = new Font(Theme.Body, FontStyle.Bold), Tag = CaptionTag };
+        var sideTitle = new Label { Text = "항목", Dock = DockStyle.Top, Height = 30, ForeColor = Theme.Text, Font = new Font(Theme.Body, FontStyle.Bold), Tag = CaptionTag };
         _side = new Panel { Dock = DockStyle.Right, Width = 300, BackColor = Theme.Background, AutoScroll = true, Padding = new Padding(14, 8, 10, 8) };
         UiFactory.AddDocked(_side, sideTitle, _fieldsList);
         Theme.UseDarkScrollBars(_side);
@@ -407,7 +407,6 @@ internal sealed class JiraIssueDialog : Form
             foreach (var l in new[] { name, val })
             {
                 l.Cursor = Cursors.Hand;
-                _tips.SetToolTip(l, "더블클릭해서 바꾸기");
                 l.DoubleClick += async (_, _) => await EditFieldAsync(field);
                 l.MouseEnter += (_, _) => { name.BackColor = val.BackColor = Theme.Hover; };
                 l.MouseLeave += (_, _) => { name.BackColor = val.BackColor = Theme.Background; };
