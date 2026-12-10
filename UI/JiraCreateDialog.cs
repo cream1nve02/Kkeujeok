@@ -23,6 +23,7 @@ internal sealed class JiraCreateDialog : Form
     private readonly List<(JiraClient.DescriptionRow Row, TextBox Box)> _description = new();
     private readonly SuggestBox _suggest = new();
     private readonly IReadOnlyDictionary<string, string> _knownNames;
+    private readonly Panel _body;
     private UserBox _activeUserBox;
 
     /// <param name="last">칸 id → 지난번에 넣은 값 (없으면 null)</param>
@@ -33,8 +34,8 @@ internal sealed class JiraCreateDialog : Form
         _jira = jira;
         _knownNames = knownNames;
         _suggest.Picked += name => _activeUserBox?.Accept(name);
-        AutoScaleDimensions = new SizeF(96f, 96f);
-        AutoScaleMode = AutoScaleMode.Dpi;
+        // 칸 높이는 글씨 높이로 계산하므로 자동 배율은 끈다 (이중 배율·잘림 방지)
+        AutoScaleMode = AutoScaleMode.None;
         Text = $"Jira 이슈 만들기 · {jira.ProjectKey} / {jira.IssueType}";
         BackColor = Theme.Surface;
         ForeColor = Theme.Text;
@@ -43,8 +44,8 @@ internal sealed class JiraCreateDialog : Form
         MaximizeBox = MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(760, 980); // 화면보다 크면 OnLoad 에서 줄인다
-        MinimumSize = new Size(480, 400);
+        ClientSize = new Size(760, 980); // 실제 크기는 OnLoad 에서 화면 배율에 맞춰 다시 정하고, 화면보다 크면 줄인다
+        MinimumSize = new Size(LogicalToDeviceUnits(480), LogicalToDeviceUnits(400));
 
         var rows = new List<Control> { Caption("요약 *") };
         _summary = new TextBox
@@ -52,7 +53,7 @@ internal sealed class JiraCreateDialog : Form
             Text = item.FullName, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None,
             BackColor = Theme.Input, ForeColor = Theme.Text, Font = Theme.Body,
         };
-        rows.Add(Frame(_summary, 34));
+        rows.Add(Frame(_summary, Lines(1)));
 
         // 설명 표: Jira 이슈 양식과 같은 항목. 줄마다 글머리표 하나.
         foreach (var r in DefaultRows(item))
@@ -64,7 +65,7 @@ internal sealed class JiraCreateDialog : Form
                 BackColor = Theme.Input, ForeColor = Theme.Text, Font = Theme.Body,
             };
             rows.Add(Caption("설명 · " + r.Label));
-            rows.Add(Frame(box, r.Label is "진행" or "환경" ? 130 : 96));
+            rows.Add(Frame(box, Lines(r.Label is "진행" or "환경" ? 4 : 3)));
             Theme.UseDarkScrollBars(box);
             _description.Add((r, box));
         }
@@ -76,7 +77,7 @@ internal sealed class JiraCreateDialog : Form
             rows.Add(Caption(f.Name + (f.Required ? " *" : "")));
             if (input == null)
             {
-                rows.Add(new Label { Text = "여기서는 넣을 수 없는 칸이에요 · Jira 에서 입력", Dock = DockStyle.Top, Height = 24, ForeColor = Theme.TextDim, Font = Theme.Small });
+                rows.Add(new Label { Text = "여기서는 넣을 수 없는 칸이에요 · Jira 에서 입력", Dock = DockStyle.Top, Height = 24, ForeColor = Theme.TextDim, Font = Theme.Small, Tag = CaptionTag });
                 continue;
             }
             rows.Add(Frame(input, height));
@@ -84,7 +85,7 @@ internal sealed class JiraCreateDialog : Form
         }
         rows.Add(new Panel { Dock = DockStyle.Top, Height = 8 });
 
-        var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Surface, Padding = new Padding(16, 4, 16, 4) };
+        var body = _body = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Surface, Padding = new Padding(16, 4, 16, 4) };
         UiFactory.AddDocked(body, rows.ToArray());
         Theme.UseDarkScrollBars(body);
         body.Scroll += (_, _) => _suggest.Close(); // 목록이 칸에서 떨어져 떠 있지 않게
@@ -124,9 +125,45 @@ internal sealed class JiraCreateDialog : Form
         yield return new("해결", "info", item.Fix);
     }
 
+    /// <summary>
+    /// 칸 높이를 지금 화면 배율에서 실제로 그려지는 글씨 높이로 맞춘다.
+    /// (글씨는 배율을 따라 커지는데 픽셀로 고정한 높이는 그대로라 잘리던 문제)
+    /// </summary>
+    private void ApplyHeights()
+    {
+        int Px(int logical) => LogicalToDeviceUnits(logical);
+        int LineHeight(Font f) => TextRenderer.MeasureText("가Ag", f).Height;
+        _body.SuspendLayout();
+        foreach (Control c in _body.Controls)
+        {
+            if (Equals(c.Tag, CaptionTag)) { c.Height = LineHeight(c.Font) + Px(8); continue; }
+            if (c is not Panel frame || frame.Tag is not int lines || frame.Controls.Count != 1) continue;
+            var inner = frame.Controls[0];
+            frame.Padding = new Padding(Px(6), Px(5), Px(6), Px(4));
+            int pad = frame.Padding.Vertical;
+            frame.Height = lines switch
+            {
+                < 0 => -lines * LineHeight(inner.Font) + pad + Px(4),
+                AutoHeight when inner is CheckedListBox list => Math.Max(1, list.Items.Count) * (list.ItemHeight + Px(2)) + pad + Px(4),
+                AutoHeight => Math.Max(inner.PreferredSize.Height, LineHeight(inner.Font) + Px(6)) + pad + Px(2),
+                _ => lines,
+            };
+        }
+        _body.ResumeLayout();
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        ApplyHeights();
+    }
+
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
+        ApplyHeights();
+        ClientSize = new Size(Px(760), Px(980));
+        int Px(int logical) => LogicalToDeviceUnits(logical);
         // 큰 창으로 열되, 화면(작업 영역) 안에 들어가게
         var area = Screen.FromPoint(Cursor.Position).WorkingArea;
         Size = new Size(Math.Min(Width, area.Width - 40), Math.Min(Height, area.Height - 40));
@@ -162,10 +199,10 @@ internal sealed class JiraCreateDialog : Form
 
     private Control BuildInput(JiraClient.Field f, List<JiraClient.JiraUser> users, JsonNode initial, out int height)
     {
-        height = 40; // 드롭다운·날짜 칸이 잘리지 않게
+        height = AutoHeight; // 드롭다운·날짜 칸: 칸이 스스로 정한 높이
         if (f.IsUser)
         {
-            height = 34;
+            height = Lines(1);
             var initialIds = (initial is JsonArray arr ? arr.ToList() : new List<JsonNode> { initial })
                 .Select(JiraClient.UserIdOf).Where(id => id.Length > 0).ToList();
             var box = new UserBox(this, f.IsMulti, users, initialIds, _knownNames);
@@ -213,7 +250,7 @@ internal sealed class JiraCreateDialog : Form
             case "number":
             case "string":
                 bool multi = f.Custom.EndsWith(":textarea", StringComparison.Ordinal);
-                height = multi ? 64 : 34;
+                height = Lines(multi ? 3 : 1);
                 return new TextBox
                 {
                     Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, Multiline = multi,
@@ -245,7 +282,7 @@ internal sealed class JiraCreateDialog : Form
             BackColor = Theme.Input, ForeColor = Theme.Text, Font = Theme.Body, IntegralHeight = false,
         };
         foreach (var (label, on) in items) list.Items.Add(label, on);
-        height = Math.Max(1, list.Items.Count) * (list.ItemHeight + 2) + 8;
+        height = AutoHeight;
         return list;
     }
 
@@ -310,13 +347,19 @@ internal sealed class JiraCreateDialog : Form
 
     private static Label Caption(string text) => new()
     {
-        Text = text, Dock = DockStyle.Top, Height = 28, ForeColor = Theme.TextDim, Font = Theme.Small,
+        Text = text, Dock = DockStyle.Top, Height = 28, ForeColor = Theme.TextDim, Font = Theme.Small, Tag = CaptionTag,
         TextAlign = ContentAlignment.BottomLeft,
     };
 
+    /// <summary>글씨 n줄이 잘리지 않는 칸 높이 (화면 배율·글씨 크기를 따라감).</summary>
+    /// 실제 높이는 화면에 그려질 글씨로 ApplyHeights 에서 잰다 (음수 = 줄 수 표시).
+    private static int Lines(int n) => -n;
+    private const int AutoHeight = 0;
+    private const string CaptionTag = "caption";
+
     private static Panel Frame(Control inner, int height)
     {
-        var frame = new Panel { Dock = DockStyle.Top, Height = height, BackColor = Theme.Input, Padding = new Padding(6, 5, 6, 3) };
+        var frame = new Panel { Dock = DockStyle.Top, Height = Math.Max(height, 30), BackColor = Theme.Input, Tag = height };
         frame.Controls.Add(inner);
         return frame;
     }
