@@ -782,7 +782,7 @@ internal sealed class SchedulePanel : Panel
     public void JiraHotkey()
     {
         var (item, _) = _gridPicked ? TagOf(_grid.CurrentRow) : (null, null);
-        if (item == null || item.IsTest) { CreateJiraIssue(null); return; }
+        if (item == null || !item.IsTest) { CreateJiraIssue(null); return; } // 단계 없는 행사(IsTest=false)는 이슈 대상 아님
         if (item.JiraKey.Length > 0) ShowJiraIssue(item);
         else CreateJiraIssue(item);
     }
