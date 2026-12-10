@@ -43,8 +43,8 @@ internal sealed class JiraCreateDialog : Form
         MaximizeBox = MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(480, Math.Min(720, 140 + fields.Count * 60));
-        MinimumSize = new Size(380, 300);
+        ClientSize = new Size(760, 980); // 화면보다 크면 OnLoad 에서 줄인다
+        MinimumSize = new Size(480, 400);
 
         var rows = new List<Control> { Caption("요약 *") };
         _summary = new TextBox
@@ -64,7 +64,7 @@ internal sealed class JiraCreateDialog : Form
                 BackColor = Theme.Input, ForeColor = Theme.Text, Font = Theme.Body,
             };
             rows.Add(Caption("설명 · " + r.Label));
-            rows.Add(Frame(box, r.Label is "진행" or "환경" ? 92 : 66));
+            rows.Add(Frame(box, r.Label is "진행" or "환경" ? 130 : 96));
             Theme.UseDarkScrollBars(box);
             _description.Add((r, box));
         }
@@ -122,6 +122,15 @@ internal sealed class JiraCreateDialog : Form
         yield return new("진행", "warning", progress);
         yield return new("원인", "success", item.Cause);
         yield return new("해결", "info", item.Fix);
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        // 큰 창으로 열되, 화면(작업 영역) 안에 들어가게
+        var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Size = new Size(Math.Min(Width, area.Width - 40), Math.Min(Height, area.Height - 40));
+        Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
     }
 
     protected override void OnShown(EventArgs e)
