@@ -364,7 +364,7 @@ internal sealed class SchedulePanel : Panel
                     var jira = row.Cells["Jira"];
                     jira.Style.ForeColor = item.JiraKey.Length > 0 ? Theme.Accent : Theme.TextDim;
                     jira.ToolTipText = item.JiraKey.Length > 0
-                        ? $"{item.JiraKey} · 눌러서 진행 추가 / 열기"
+                        ? $"{item.JiraKey} · 눌러서 이슈 보기 / 진행 추가 / 열기"
                         : "눌러서 Jira 이슈 만들기 · 이미 있는 이슈는 번호를 쳐서 연결";
                 }
             }
@@ -757,6 +757,7 @@ internal sealed class SchedulePanel : Panel
             Add($"'{item.Customer}' 모아보기", () => CustomerViewRequested?.Invoke(item.Customer));
         if (item.JiraKey.Length > 0)
         {
+            Add($"Jira {item.JiraKey} 보기…", () => ShowJiraIssue(item));
             Add($"Jira {item.JiraKey} 진행 추가…", () => AddJiraProgress(item));
             Add($"Jira {item.JiraKey} 열기", () => OpenUrl(JiraClient.IssueUrl(Profile.Current.Jira, item.JiraKey)));
         }
@@ -776,13 +777,13 @@ internal sealed class SchedulePanel : Panel
 
     /// <summary>
     /// Jira 단축키 (Ctrl+Alt+J): 일정 표에서 고른 줄이 있으면 그 일정으로
-    /// (이슈가 없으면 만들기, 있으면 진행 추가), 아니면 새 이슈 일정을 만들면서 이슈 만들기.
+    /// (이슈가 없으면 만들기, 있으면 이슈 보기), 아니면 새 이슈 일정을 만들면서 이슈 만들기.
     /// </summary>
     public void JiraHotkey()
     {
         var (item, _) = _gridPicked ? TagOf(_grid.CurrentRow) : (null, null);
         if (item == null || item.IsTest) { CreateJiraIssue(null); return; }
-        if (item.JiraKey.Length > 0) AddJiraProgress(item);
+        if (item.JiraKey.Length > 0) ShowJiraIssue(item);
         else CreateJiraIssue(item);
     }
 
@@ -924,6 +925,7 @@ internal sealed class SchedulePanel : Panel
         void Item(string text, Action act) => menu.Items.Add(text, null, (_, _) => act()).ForeColor = Theme.Text;
         if (item.JiraKey.Length > 0)
         {
+            Item("이슈 보기…", () => ShowJiraIssue(item));
             Item("진행 추가…", () => AddJiraProgress(item));
             Item($"{item.JiraKey} 열기", () => OpenUrl(JiraClient.IssueUrl(Profile.Current.Jira, item.JiraKey)));
             Item("다른 이슈로 바꾸기 (번호 입력)", () => EditJiraCell(cell));
@@ -944,6 +946,36 @@ internal sealed class SchedulePanel : Panel
         _grid.CurrentCell = cell;
         _grid.BeginEdit(false);
         if (_grid.EditingControl is TextBox tb) { tb.Text = ""; }
+    }
+
+    /// <summary>만든 이슈 보기 (상태·담당·설명·최근 댓글). 창에서 진행 추가 / 웹으로 열기.</summary>
+    private async void ShowJiraIssue(EvalItem item)
+    {
+        var jira = Profile.Current.Jira;
+        if (!jira.IsConfigured || JiraClient.Token.Length == 0)
+        {
+            MessageBox.Show(FindForm(), "Jira 설정이나 토큰이 없어요. 'Jira 이슈 만들기'와 같은 설정을 씁니다.",
+                            Program.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        _status.Text = $"Jira {item.JiraKey} 불러오는 중…";
+        JiraClient.IssueView issue;
+        try { issue = await JiraClient.GetIssueAsync(jira, item.JiraKey); }
+        catch (Exception ex)
+        {
+            _status.Text = $"Jira {item.JiraKey} 를 불러오지 못했어요";
+            MessageBox.Show(FindForm(), ex.Message, Program.WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        _status.Text = $"Jira {item.JiraKey} · {issue.Status}";
+        JiraIssueDialog.Action choice;
+        using (var dialog = new JiraIssueDialog(issue) { TopMost = FindForm()?.TopMost ?? false })
+        {
+            dialog.ShowDialog(FindForm());
+            choice = dialog.Choice;
+        }
+        if (choice == JiraIssueDialog.Action.AddProgress) AddJiraProgress(item);
+        else if (choice == JiraIssueDialog.Action.OpenWeb) OpenUrl(JiraClient.IssueUrl(jira, item.JiraKey));
     }
 
     private async void AddJiraProgress(EvalItem item)

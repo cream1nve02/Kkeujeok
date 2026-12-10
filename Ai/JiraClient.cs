@@ -321,6 +321,132 @@ internal static class JiraClient
         return false;
     }
 
+    // ───────────────────────── 이슈 보기 ─────────────────────────
+
+    public sealed record IssueComment(string Author, DateTime Created, string Text);
+
+    /// <summary>이슈 보기 창에 쓰는 내용. Sections = 설명 표의 (항목, 줄들), 표 밖 글은 항목 이름 "".</summary>
+    public sealed record IssueView(string Key, string Summary, string Status, string StatusCategory,
+                                   string Assignee, string Priority, DateTime Updated,
+                                   List<(string Label, List<string> Lines)> Sections, List<IssueComment> Comments, int CommentTotal);
+
+    /// <summary>이슈를 읽기만 한다 (요약·상태·담당·설명·최근 댓글).</summary>
+    public static async Task<IssueView> GetIssueAsync(JiraSettings s, string key, CancellationToken ct = default)
+    {
+        var issue = await GetAsync(s, $"{Api(s)}/issue/{Uri.EscapeDataString(key)}" +
+                                      "?fields=summary,status,assignee,priority,updated,description,comment", ct);
+        return ParseIssue(issue, key);
+    }
+
+    /// <summary>이슈 응답(JSON) → 보기용 내용.</summary>
+    public static IssueView ParseIssue(JsonNode issue, string key)
+    {
+        var f = issue?["fields"];
+        string Str(JsonNode n) => n is JsonValue v && v.TryGetValue(out string t) ? t : "";
+        DateTime When(JsonNode n) => DateTime.TryParse(Str(n), out var d) ? d : DateTime.MinValue;
+
+        var sections = DescriptionSections(f?["description"]);
+        var all = f?["comment"]?["comments"] as JsonArray ?? new JsonArray();
+        var comments = all.TakeLast(5).Select(c => new IssueComment(
+            Str(c?["author"]?["displayName"]), When(c?["created"]),
+            string.Join("\n", BodyLines(c?["body"])))).ToList();
+        int total = f?["comment"]?["total"] is JsonValue tv && tv.TryGetValue(out int n) ? n : all.Count;
+
+        return new IssueView(Str(issue?["key"]).Length > 0 ? Str(issue?["key"]) : key, Str(f?["summary"]),
+            Str(f?["status"]?["name"]), Str(f?["status"]?["statusCategory"]?["key"]),
+            Str(f?["assignee"]?["displayName"]), Str(f?["priority"]?["name"]), When(f?["updated"]),
+            sections, comments, total);
+    }
+
+    /// <summary>설명 → (항목, 줄들). 표의 줄마다 첫 칸 = 항목, 둘째 칸 = 줄들. Server(위키 글)는 통째로 한 묶음.</summary>
+    private static List<(string Label, List<string> Lines)> DescriptionSections(JsonNode doc)
+    {
+        var result = new List<(string, List<string>)>();
+        if (doc is JsonValue wiki) { result.Add(("", wiki.ToString().Replace("\r\n", "\n").Split('\n').ToList())); return result; }
+        if (doc == null) return result;
+
+        var loose = new List<string>();
+        foreach (var block in doc["content"] as JsonArray ?? new JsonArray())
+        {
+            if (Type(block) != "table") { loose.AddRange(BlockLines(block, 0)); continue; }
+            foreach (var row in Descendants(block).Where(n => Type(n) == "tableRow"))
+            {
+                var cells = (row["content"] as JsonArray)?.Where(c => Type(c) is "tableCell" or "tableHeader").ToList();
+                if (cells == null || cells.Count == 0) continue;
+                if (cells.All(c => Type(c) == "tableHeader")) continue; // "항목 | 설명" 머리줄
+                string label = InlineText(cells[0]).Trim();
+                var lines = cells.Skip(1).SelectMany(c => BlockLines(c, 0)).ToList();
+                result.Add((label, lines));
+            }
+        }
+        if (loose.Count > 0) result.Insert(0, ("", loose));
+        return result;
+    }
+
+    private static List<string> BodyLines(JsonNode body) =>
+        body is JsonValue v ? v.ToString().Replace("\r\n", "\n").Split('\n').ToList()
+                            : (body?["content"] as JsonArray ?? new JsonArray()).SelectMany(b => BlockLines(b, 0)).ToList();
+
+    /// <summary>문서 덩어리 → 화면용 줄. 글머리표는 "• ", 이미지는 [이미지].</summary>
+    private static IEnumerable<string> BlockLines(JsonNode n, int depth)
+    {
+        switch (Type(n))
+        {
+            case "paragraph":
+            case "heading":
+                foreach (var line in InlineText(n).Split('\n'))
+                    if (line.Trim().Length > 0) yield return new string(' ', depth * 2) + line.TrimEnd();
+                break;
+            case "listItem":
+                bool first = true;
+                foreach (var child in n["content"] as JsonArray ?? new JsonArray())
+                {
+                    if (first && Type(child) == "paragraph")
+                    {
+                        yield return new string(' ', depth * 2) + "• " + InlineText(child).Replace("\n", " ").Trim();
+                        first = false;
+                        continue;
+                    }
+                    foreach (var l in BlockLines(child, depth + 1)) yield return l;
+                }
+                break;
+            case "mediaSingle":
+            case "mediaGroup":
+            case "media":
+                yield return new string(' ', depth * 2) + "[이미지]";
+                break;
+            case "rule":
+                break;
+            default: // doc, bulletList, orderedList, panel, tableCell, blockquote, codeBlock …
+                if (Type(n) == "codeBlock") { foreach (var l in InlineText(n).Split('\n')) yield return l; break; }
+                foreach (var child in n["content"] as JsonArray ?? new JsonArray())
+                    foreach (var l in BlockLines(child, depth)) yield return l;
+                break;
+        }
+    }
+
+    /// <summary>문단 안 글자만 이어 붙인다 (멘션·이모지·링크 포함, 줄바꿈 = \n).</summary>
+    private static string InlineText(JsonNode n)
+    {
+        var sb = new StringBuilder();
+        foreach (var d in Descendants(n))
+        {
+            switch (Type(d))
+            {
+                case "text": sb.Append(d["text"]?.ToString()); break;
+                case "hardBreak": sb.Append('\n'); break;
+                case "mention": sb.Append(d["attrs"]?["text"]?.ToString()); break;
+                case "emoji": sb.Append(d["attrs"]?["text"]?.ToString() ?? d["attrs"]?["shortName"]?.ToString()); break;
+                case "inlineCard": sb.Append(d["attrs"]?["url"]?.ToString()); break;
+                case "date":
+                    if (long.TryParse(d["attrs"]?["timestamp"]?.ToString(), out long ms))
+                        sb.Append(DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime.ToString("yyyy-MM-dd"));
+                    break;
+            }
+        }
+        return sb.ToString();
+    }
+
     private static string Type(JsonNode n) => n is JsonObject o && o["type"] is JsonValue v ? v.GetValue<string>() : "";
 
     private static IEnumerable<JsonNode> Descendants(JsonNode n)
