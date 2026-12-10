@@ -54,10 +54,8 @@ internal sealed class JiraIssueDialog : Form
         var rows = new List<Control>();
 
         // 상태 · 담당 · 우선순위 · 수정 시각
-        var meta = new List<string> { issue.Assignee.Length > 0 ? "담당 " + issue.Assignee : "담당 없음" };
-        if (issue.Priority.Length > 0) meta.Add("우선순위 " + issue.Priority);
-        if (issue.Updated != DateTime.MinValue) meta.Add(issue.Updated.ToString("MM'/'dd HH:mm") + " 수정");
-        rows.Add(Caption($"{issue.Key}  ·  " + string.Join("  ·  ", meta)));
+        // 담당자·우선순위는 오른쪽 항목 탭에 있으니 여기엔 키와 수정 시각만
+        rows.Add(Caption(issue.Key + (issue.Updated != DateTime.MinValue ? $"  ·  {issue.Updated:MM'/'dd HH:mm} 수정" : "")));
 
         rows.Add(Caption("요약"));
         _summary = Box(issue.Summary, multiline: false);
