@@ -43,6 +43,9 @@ internal sealed class SchedulePanel : Panel
     /// <summary>우클릭 → 업체 모아보기 (업체 이름으로 찾기 창).</summary>
     public event Action<string> CustomerViewRequested;
 
+    /// <summary>일정 표에서 할 일 글(업체·이름)을 고쳤을 때 (할 일 목록 다시 그리기용).</summary>
+    public event Action TodosEdited;
+
     private DateTime _rangeStart; // 간트 첫날 (일요일)
     private int _rangeDays;
     private bool _filling;
@@ -316,14 +319,17 @@ internal sealed class SchedulePanel : Panel
             string state = t.Done ? "완료"
                          : left is null ? "진행"
                          : left < 0 ? "지연" : left == 0 ? "오늘" : $"D-{left}";
-            int r = _grid.Rows.Add("", i == 0 ? "할 일" : "", "", "", t.Text, Short(t.CreatedAt), t.DueDate is DateTime due ? Short(due) : "", state, "", "");
+            // 업체 = 앞의 [업체] 또는 한 번 쓴 업체 이름으로 시작하면 그 이름, 종류 칸에 '할 일'
+            var (customer, rest) = TodoCustomer(t);
+            int r = _grid.Rows.Add(customer, rest, "할 일", "", "", Short(t.CreatedAt), t.DueDate is DateTime due ? Short(due) : "", state, "", "");
             var row = _grid.Rows[r];
             row.Tag = t;
-            row.ReadOnly = true;
+            foreach (DataGridViewCell cell in row.Cells)
+                cell.ReadOnly = cell.OwningColumn.Name is not ("Customer" or "Item"); // 업체·이름만 고칠 수 있음
+            row.Cells["Kind"].Style.ForeColor = Theme.TextDim;
             row.Cells["Status"].Style.ForeColor = t.Done ? Theme.TextDim
                 : left < 0 ? Theme.Danger : left <= 2 ? Theme.Warn : left is null ? Theme.Accent : Theme.TextDim;
-            if (t.Done) row.Cells["Step"].Style.ForeColor = Theme.TextDim;
-            if (i == 0) row.Cells["Item"].Style.Font = Theme.ContentHeading;
+            if (t.Done) row.Cells["Item"].Style.ForeColor = Theme.TextDim;
         }
 
         // 예전에 넣은 일반 일정 (지금은 새로 만들지 않음): 날짜순으로 한 줄씩
@@ -481,6 +487,7 @@ internal sealed class SchedulePanel : Panel
     {
         if (_filling || e.RowIndex < 0) return;
         var row = _grid.Rows[e.RowIndex];
+        if (row.Tag is TaskItem todo) { EditTodoCell(todo, _grid.Columns[e.ColumnIndex].Name, (row.Cells[e.ColumnIndex].Value as string ?? "").Trim()); return; }
         var (item, step) = TagOf(row);
         if (item == null) return;
         string name = _grid.Columns[e.ColumnIndex].Name;
@@ -515,6 +522,7 @@ internal sealed class SchedulePanel : Panel
     private void OnCellDoubleClick(object sender, DataGridViewCellEventArgs e)
     {
         if (e.RowIndex < 0) return;
+        if (_grid.Rows[e.RowIndex].Tag is TaskItem && _grid.Columns[e.ColumnIndex].Name is "Customer" or "Item") { _grid.BeginEdit(true); return; }
         var (_, step) = TagOf(_grid.Rows[e.RowIndex]);
         if (step == null) return;
         string name = _grid.Columns[e.ColumnIndex].Name;
@@ -577,6 +585,31 @@ internal sealed class SchedulePanel : Panel
             break;
         }
         _grid.Focus();
+    }
+
+    /// <summary>할 일의 업체 / 이름. 앞에 [업체] 가 있거나, 한 번 쓴 업체 이름(긴 것 먼저)으로 시작하면 그 업체.</summary>
+    private (string Customer, string Text) TodoCustomer(TaskItem t)
+    {
+        var (customer, rest) = EvalItem.SplitCustomer(t.Text);
+        if (customer.Length > 0) return (customer, rest);
+        string text = t.Text.Trim();
+        foreach (var c in _customers.Where(c => c.Length > 0).OrderByDescending(c => c.Length))
+            if (text.Length > c.Length && text.StartsWith(c, StringComparison.OrdinalIgnoreCase) && char.IsWhiteSpace(text[c.Length]))
+                return (text[..c.Length], text[c.Length..].Trim());
+        return ("", text);
+    }
+
+    /// <summary>표에서 할 일의 업체·이름을 고치면 할 일 글을 "[업체] 이름" 으로 다시 쓴다.</summary>
+    private void EditTodoCell(TaskItem todo, string column, string value)
+    {
+        var (customer, rest) = TodoCustomer(todo);
+        if (column == "Customer") customer = value;
+        else if (column == "Item" && value.Length > 0) rest = value;
+        else return;
+        todo.Text = customer.Length > 0 ? $"[{customer}] {rest}" : rest;
+        RememberCustomer(customer);
+        TodosEdited?.Invoke();
+        Changed();
     }
 
     private void Changed()

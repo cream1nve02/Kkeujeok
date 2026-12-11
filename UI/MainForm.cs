@@ -337,6 +337,7 @@ internal sealed class MainForm : Form, IMessageFilter
                                            });
         _schedulePanel.CustomerViewRequested += name => OpenSearch(name);
         _schedulePanel.JiraPicks = _data.JiraPicks;
+        _schedulePanel.TodosEdited += () => { _todoList.RefreshView(); RefreshTodoStatus(); };
         return _schedulePanel;
     }
 
