@@ -52,6 +52,8 @@ internal sealed class MainForm : Form, IMessageFilter
 
     // 할 일
     private TextBox _todoInput;
+    private Button _todoFold;
+    private Panel _todoFooter;
     private TaskListBox _todoList;
     private Label _todoStatus;
 
@@ -69,6 +71,7 @@ internal sealed class MainForm : Form, IMessageFilter
     private ClipboardPanel _clipboardPanel;
     private SchedulePanel _schedulePanel;
     private SplitContainer _mainSplit;
+    private Control _tabBar;
     private bool _layoutReady; // 저장된 일정 높이를 적용한 뒤부터 경계선 이동을 저장
 
     private DateTime _shownDate;
@@ -113,13 +116,14 @@ internal sealed class MainForm : Form, IMessageFilter
         };
         _mainSplit.Panel1.BackColor = Theme.Surface;
         _mainSplit.Panel2.BackColor = Theme.Surface;
-        UiFactory.AddDocked(_mainSplit.Panel1, BuildTabBar(), content);
+        _tabBar = BuildTabBar();
+        UiFactory.AddDocked(_mainSplit.Panel1, _tabBar, content);
         var schedule = BuildSchedulePage();
         schedule.Dock = DockStyle.Fill;
         _mainSplit.Panel2.Controls.Add(schedule);
         _mainSplit.SplitterMoved += (_, _) =>
         {
-            if (!_layoutReady || _mainSplit.Height <= 0) return;
+            if (!_layoutReady || _mainSplit.Height <= 0 || TodoFolded) return;
             _data.Window.ScheduleShare = Math.Clamp(1.0 - (double)_mainSplit.SplitterDistance / _mainSplit.Height, 0.1, 0.9);
             ScheduleSave();
         };
@@ -138,6 +142,7 @@ internal sealed class MainForm : Form, IMessageFilter
 
         LoadDataIntoUi();
         RestoreWindow();
+        SetTodoCollapsed(_data.Window.TodoCollapsed);
         SwitchTab(_data.Window.ActiveTab);
     }
 
@@ -244,7 +249,7 @@ internal sealed class MainForm : Form, IMessageFilter
         _todoList = new TaskListBox
         {
             Dock = DockStyle.Fill,
-            EmptyText = "할 일이 없습니다.\n위 칸에 적고 Enter",
+            EmptyText = "할 일이 없습니다.\n아래 일정 입력칸에서 [유형: 할 일]로 추가",
         };
         _todoList.ItemsChanged += (_, _) =>
         {
@@ -254,12 +259,16 @@ internal sealed class MainForm : Form, IMessageFilter
             ScheduleSave();
         };
 
-        var footer = UiFactory.Footer(out _todoStatus, 
-            UiFactory.TextButton("월간보고", (_, _) => OpenReport(new MonthlyReport(DateTime.Today))));
+        _todoFold = UiFactory.TextButton("", (_, _) => SetTodoCollapsed(!_data.Window.TodoCollapsed));
+        _todoFooter = UiFactory.Footer(out _todoStatus,
+            UiFactory.TextButton("월간보고", (_, _) => OpenReport(new MonthlyReport(DateTime.Today))), _todoFold);
+        var footer = _todoFooter;
         _tips.SetToolTip(_todoStatus, "체크한 항목은 완료한 날짜별로 아래에 쌓입니다. 날짜 줄을 누르면 펼치기/접기");
 
         var page = new Panel { BackColor = Theme.Surface };
-        UiFactory.AddDocked(page, UiFactory.InputRow(_todoInput, "할 일 추가 · 마감은 끝에 ~금, ~12/15"), footer, _todoList);
+        // 할 일 입력은 아래 일정 입력칸 하나로 ([유형: 할 일]), 여기는 목록(완료 기록·순서)만
+        footer.Dock = DockStyle.Top;
+        UiFactory.AddDocked(page, footer, _todoList);
         return page;
     }
 
@@ -321,7 +330,11 @@ internal sealed class MainForm : Form, IMessageFilter
         if (h < 100) return;
         bool ready = _layoutReady;
         _layoutReady = false;
-        try { _mainSplit.SplitterDistance = Math.Clamp((int)(h * (1.0 - _data.Window.ScheduleShare)), 60, h - 60); }
+        // 할 일 탭에서 목록을 접었으면 탭 줄 + 진행 줄만 남기고 나머지는 일정 표
+        int distance = TodoFolded
+            ? _tabBar.Height + _todoFooter.Height + 2
+            : (int)(h * (1.0 - _data.Window.ScheduleShare));
+        try { _mainSplit.SplitterDistance = Math.Clamp(distance, 30, h - 60); }
         catch (InvalidOperationException) { /* 너무 작을 때 */ }
         _layoutReady = ready;
     }
@@ -545,20 +558,35 @@ internal sealed class MainForm : Form, IMessageFilter
             _tabButtons[i].ForeColor = i == _activeTab ? Theme.Text : Theme.TextDim;
             _tabButtons[i].Invalidate();
         }
+        ApplyScheduleShare(); // 할 일 탭에서 목록을 접어 뒀으면 일정 표를 넓게
         FocusActiveInput();
+    }
+
+    private bool TodoFolded => _activeTab == 0 && _data.Window.TodoCollapsed && _tabBar != null && _todoFooter != null;
+
+    /// <summary>할 일 목록 접기/펼치기 (접으면 진행 줄만 보이고 일정 표가 넓어짐).</summary>
+    private void SetTodoCollapsed(bool collapsed)
+    {
+        _data.Window.TodoCollapsed = collapsed;
+        _todoList.Visible = !collapsed;
+        _todoFold.Text = collapsed ? "목록 ▾" : "접기 ▴";
+        _tips.SetToolTip(_todoFold, collapsed ? "할 일 목록 펼치기 (완료 기록 · 순서)" : "할 일 목록 접기");
+        ApplyScheduleShare();
+        ScheduleSave();
     }
 
     private void FocusActiveInput()
     {
         Control target = _activeTab switch
         {
-            0 => _todoInput,
+            0 => _schedulePanel, // 할 일 입력도 일정 입력칸에서
             1 => _memoBox,
             2 => _meetingsPanel,
             _ => _clipboardPanel,
         };
         if (target == _clipboardPanel) _clipboardPanel.FocusSearch();
         else if (target == _meetingsPanel) _meetingsPanel.FocusList();
+        else if (target == _schedulePanel) _schedulePanel.FocusInput();
         else target.Focus();
     }
 

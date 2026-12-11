@@ -66,6 +66,9 @@ public sealed class WindowSettings
 
     /// <summary>일정 추가할 때 쓸 유형 (profile.json 의 Templates 번호).</summary>
     public int ScheduleTemplate { get; set; }
+
+    /// <summary>할 일 탭의 목록 접기 (입력은 일정 입력칸에서, 목록은 완료 기록·순서 볼 때만 펼침).</summary>
+    public bool TodoCollapsed { get; set; } = true;
     public double Opacity { get; set; } = 1.0;
     public int ActiveTab { get; set; }
 

@@ -114,7 +114,7 @@ internal sealed class SchedulePanel : Panel
         var footer = UiFactory.Footer(out _status, _showFinished,
             UiFactory.TextButton("엑셀로 복사", (_, _) => CopyForExcel(_items.Where(i => i.IsTest && ShouldShow(i)).ToList())), _monthButton, _weekButton, _typeButton);
 
-        UiFactory.AddDocked(this, UiFactory.InputRow(_input, "일정 추가 · [업체] 이름 ~날짜 Enter · 단계 구성은 아래 [유형]"), footer, gridHost);
+        UiFactory.AddDocked(this, UiFactory.InputRow(_input, "일정·할 일 추가 · [업체] 이름 ~날짜 Enter · 종류는 아래 [유형]"), footer, gridHost);
 
         _menu.Renderer = new ToolStripProfessionalRenderer(new DarkMenuColors());
         _menu.ForeColor = Theme.Text;
@@ -126,18 +126,27 @@ internal sealed class SchedulePanel : Panel
 
     private int TemplateIndex => Math.Clamp(_settings.ScheduleTemplate, 0, EvalItem.Templates.Count - 1);
 
+    /// <summary>[유형]에서 '할 일'을 고른 상태 (ScheduleTemplate = -1): 입력이 단계 없는 할 일로 들어간다.</summary>
+    private const int TodoType = -1;
+    private bool TodoMode => _settings.ScheduleTemplate == TodoType;
+
     private void BuildTypeMenu()
     {
         _typeMenu.Renderer = new ToolStripProfessionalRenderer(new DarkMenuColors());
-        for (int i = 0; i < EvalItem.Templates.Count; i++)
+        var choices = new List<(ToolStripMenuItem Item, int Index)>();
+        void AddChoice(string text, int index)
         {
-            int index = i;
-            var t = EvalItem.Templates[i];
-            var menuItem = new ToolStripMenuItem($"{t.Name}   ({string.Join(" → ", t.Steps.Select(s => StepShort(s.Name)))})") { ForeColor = Theme.Text };
+            var menuItem = new ToolStripMenuItem(text) { ForeColor = Theme.Text };
             menuItem.Click += (_, _) => { _settings.ScheduleTemplate = index; _save(); UpdateTypeButton(); };
             _typeMenu.Items.Add(menuItem);
+            choices.Add((menuItem, index));
         }
-        int templateCount = _typeMenu.Items.Count;
+        AddChoice("할 일   (단계 없이 마감만)", TodoType);
+        for (int i = 0; i < EvalItem.Templates.Count; i++)
+        {
+            var t = EvalItem.Templates[i];
+            AddChoice($"{t.Name}   ({string.Join(" → ", t.Steps.Select(s => StepShort(s.Name)))})", i);
+        }
         _typeMenu.Items.Add(new ToolStripSeparator());
         var editItem = new ToolStripMenuItem("유형 고치기… (profile.json, 고친 뒤 다시 켜기)") { ForeColor = Theme.TextDim };
         editItem.Click += (_, _) =>
@@ -148,7 +157,7 @@ internal sealed class SchedulePanel : Panel
         _typeMenu.Items.Add(editItem);
         _typeMenu.Opening += (_, _) =>
         {
-            for (int i = 0; i < templateCount; i++) ((ToolStripMenuItem)_typeMenu.Items[i]).Checked = i == TemplateIndex;
+            foreach (var (item, index) in choices) item.Checked = TodoMode ? index == TodoType : index == TemplateIndex;
         };
         UpdateTypeButton();
     }
@@ -161,7 +170,7 @@ internal sealed class SchedulePanel : Panel
         return dot >= 0 && dot < 3 ? s[(dot + 1)..] : s;
     }
 
-    private void UpdateTypeButton() => _typeButton.Text = $"유형: {EvalItem.Templates[TemplateIndex].Name}";
+    private void UpdateTypeButton() => _typeButton.Text = TodoMode ? "유형: 할 일" : $"유형: {EvalItem.Templates[TemplateIndex].Name}";
 
     private void SetScale(bool weekly)
     {
@@ -522,7 +531,12 @@ internal sealed class SchedulePanel : Panel
     private void OnCellDoubleClick(object sender, DataGridViewCellEventArgs e)
     {
         if (e.RowIndex < 0) return;
-        if (_grid.Rows[e.RowIndex].Tag is TaskItem && _grid.Columns[e.ColumnIndex].Name is "Customer" or "Item") { _grid.BeginEdit(true); return; }
+        if (_grid.Rows[e.RowIndex].Tag is TaskItem todoRow)
+        {
+            if (_grid.Columns[e.ColumnIndex].Name is "Customer" or "Item") _grid.BeginEdit(true);
+            else ToggleTodo(todoRow); // 현황·막대 등 나머지 칸 = 완료 전환
+            return;
+        }
         var (_, step) = TagOf(_grid.Rows[e.RowIndex]);
         if (step == null) return;
         string name = _grid.Columns[e.ColumnIndex].Name;
@@ -535,6 +549,12 @@ internal sealed class SchedulePanel : Panel
 
     private void OnGridKeyDown(object sender, KeyEventArgs e)
     {
+        if (_grid.CurrentRow?.Tag is TaskItem todoRow && e.KeyCode == Keys.Space && !_grid.IsCurrentCellInEditMode)
+        {
+            ToggleTodo(todoRow);
+            e.Handled = true;
+            return;
+        }
         var (item, step) = TagOf(_grid.CurrentRow);
         if (item == null) return;
         switch (e.KeyCode)
@@ -597,6 +617,16 @@ internal sealed class SchedulePanel : Panel
             if (text.Length > c.Length && text.StartsWith(c, StringComparison.OrdinalIgnoreCase) && char.IsWhiteSpace(text[c.Length]))
                 return (text[..c.Length], text[c.Length..].Trim());
         return ("", text);
+    }
+
+    /// <summary>표에서 할 일 완료 / 완료 취소 (완료 기록은 할 일 목록과 같음).</summary>
+    private void ToggleTodo(TaskItem todo)
+    {
+        todo.Done = !todo.Done;
+        todo.DoneAt = todo.Done ? DateTime.Now : null;
+        _status.Text = todo.Done ? $"'{todo.Text}' 완료" : $"'{todo.Text}' 완료 취소";
+        TodosEdited?.Invoke();
+        Changed();
     }
 
     /// <summary>표에서 할 일의 업체·이름을 고치면 할 일 글을 "[업체] 이름" 으로 다시 쓴다.</summary>
@@ -724,6 +754,19 @@ internal sealed class SchedulePanel : Panel
         e.SuppressKeyPress = true;
         string name = _input.Text.Trim();
         if (name.Length == 0) return;
+
+        // 할 일: [유형]이 '할 일'이거나 "할 일 …"으로 시작하면 단계 없이 할 일 목록으로 (마감 ~날짜, [업체] 그대로)
+        bool prefixed = name.StartsWith("할 일 ") || name.StartsWith("할일 ");
+        if (TodoMode || prefixed)
+        {
+            string text = (name.StartsWith("할 일 ") ? name[4..] : name.StartsWith("할일 ") ? name[3..] : name).Trim();
+            if (text.Length == 0) return;
+            RememberCustomer(EvalItem.SplitCustomer(text).Customer);
+            _input.Clear();
+            _sendToTodo(text);
+            _status.Text = $"'{text}' 할 일 추가 · 줄의 현황 칸을 두 번 누르거나 Space = 완료";
+            return;
+        }
 
         // 담당자는 마지막으로 쓴 이름을 그대로
         string owner = _items.SelectMany(i => i.Steps).Select(s => s.Owner).LastOrDefault(o => o.Length > 0) ?? "";
