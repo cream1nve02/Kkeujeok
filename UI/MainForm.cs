@@ -303,6 +303,7 @@ internal sealed class MainForm : Form, IMessageFilter
     {
         _meetingsPanel = new MeetingsPanel(_data.Meetings, _pipeline, ScheduleSave,
                                            items => _todoList.AddItems(items));
+        _meetingsPanel.MicProblemFound += problem => ShowBalloon("회의 녹음", problem);
         return _meetingsPanel;
     }
 
@@ -415,7 +416,12 @@ internal sealed class MainForm : Form, IMessageFilter
         ScheduleSave();
 
         var (title, text) = Briefing.Build(_data, now.Date);
-        if (text.Length == 0) return;
+        if (text.Length > 0) ShowBalloon(title, text);
+    }
+
+    /// <summary>윈도우 알림. 누르면 창이 앞으로 나온다.</summary>
+    private void ShowBalloon(string title, string text)
+    {
         if (_notifyIcon == null)
         {
             _notifyIcon = new NotifyIcon { Icon = Icon, Text = Program.WindowTitle };

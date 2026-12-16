@@ -1,11 +1,13 @@
 using System.Text;
 using Whisper.net;
 using Whisper.net.Ggml;
+using Whisper.net.LibraryLoader;
 
 namespace Kkeujeok.Transcription;
 
 /// <summary>
 /// 이 노트북에서 Whisper(large-v3-turbo, q5_0 양자화)로 받아쓰기.
+/// 그래픽카드(Vulkan)로 돌리고, 쓸 수 없으면 CPU 로 한다.
 /// 음성은 밖으로 나가지 않는다. 모델은 처음 한 번 Hugging Face 에서 내려받아 models 폴더에 둔다.
 /// </summary>
 internal sealed class WhisperTranscriber
@@ -21,6 +23,7 @@ internal sealed class WhisperTranscriber
     public WhisperTranscriber(string dataDir)
     {
         _modelPath = Path.Combine(dataDir, "models", "ggml-large-v3-turbo-q5_0.bin");
+        RuntimeOptions.RuntimeLibraryOrder = [RuntimeLibrary.Vulkan, RuntimeLibrary.Cpu, RuntimeLibrary.CpuNoAvx];
     }
 
     public bool ModelExists => File.Exists(_modelPath);
@@ -51,7 +54,20 @@ internal sealed class WhisperTranscriber
     /// <summary>16kHz 모노 WAV → "[hh:mm:ss] 문장" 줄들. progress: 진행률 %.</summary>
     public async Task<string> TranscribeAsync(string wavPath, IProgress<int> progress, CancellationToken ct)
     {
-        using var factory = WhisperFactory.FromPath(_modelPath);
+        try
+        {
+            return await TranscribeAsync(wavPath, useGpu: true, progress, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && RuntimeOptions.LoadedLibrary == RuntimeLibrary.Vulkan)
+        {
+            // 그래픽 메모리 부족 등: 느려도 CPU 로 끝까지
+            return await TranscribeAsync(wavPath, useGpu: false, progress, ct);
+        }
+    }
+
+    private async Task<string> TranscribeAsync(string wavPath, bool useGpu, IProgress<int> progress, CancellationToken ct)
+    {
+        using var factory = WhisperFactory.FromPath(_modelPath, new WhisperFactoryOptions { UseGpu = useGpu });
         await using var processor = factory.CreateBuilder()
             .WithLanguage("ko")
             .WithProgressHandler(p => progress.Report(p))

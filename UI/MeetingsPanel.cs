@@ -29,6 +29,8 @@ internal sealed class MeetingsPanel : Panel
     private DateTime _recordStart;
     private float _level;
     private bool _stopping;
+    private string _micProblem;
+    private DateTime _micNotifiedAt;
 
     public MeetingsPanel(List<Meeting> meetings, MeetingPipeline pipeline, Action save,
                          Action<IEnumerable<TaskItem>> sendToTodos)
@@ -135,6 +137,9 @@ internal sealed class MeetingsPanel : Panel
 
     private readonly Label _emptyLabel;
 
+    /// <summary>녹음 중인데 마이크 소리가 안 들어옴 (문구). 다른 탭이나 다른 창을 보고 있어도 알리기 위한 것.</summary>
+    public event Action<string> MicProblemFound;
+
     [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool IsRecording => _recording != null;
 
@@ -167,8 +172,9 @@ internal sealed class MeetingsPanel : Panel
         _recording = meeting;
         _recordStart = now;
         _meetings.Add(meeting);
-        _hint.Text = $"녹음 중: {recorder.SourceDescription}";
-        _hint.ForeColor = Theme.Danger;
+        _micProblem = null;
+        _micNotifiedAt = default;
+        ShowRecordingHint();
         _recordTimer.Start();
         UpdateRecordButton();
         ReloadList();
@@ -265,6 +271,27 @@ internal sealed class MeetingsPanel : Panel
         // 레벨은 천천히 떨어지게 (눈이 따라갈 수 있도록)
         _level = Math.Max(_recorder.TakePeak(), _level * 0.8f);
         _levelBar.Invalidate();
+        CheckMic();
+    }
+
+    /// <summary>마이크가 조용하면 안내 줄을 바꾸고 알림을 띄운다. 계속 그러면 5분마다 다시.</summary>
+    private void CheckMic()
+    {
+        string problem = _recorder.MicProblem();
+        if (problem != _micProblem)
+        {
+            _micProblem = problem;
+            ShowRecordingHint();
+        }
+        if (problem == null || DateTime.Now - _micNotifiedAt < TimeSpan.FromMinutes(5)) return;
+        _micNotifiedAt = DateTime.Now;
+        MicProblemFound?.Invoke(problem);
+    }
+
+    private void ShowRecordingHint()
+    {
+        _hint.Text = _micProblem == null ? $"녹음 중: {_recorder.SourceDescription}" : "⚠ " + _micProblem;
+        _hint.ForeColor = _micProblem == null ? Theme.Danger : Theme.Warn;
     }
 
     private void UpdateRecordButton()

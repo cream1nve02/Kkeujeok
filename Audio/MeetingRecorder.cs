@@ -34,6 +34,26 @@ internal sealed class MeetingRecorder : IDisposable
         return Math.Min(1f, peak);
     }
 
+    /// <summary>이보다 작으면 꺼진 마이크로 본다 (켜진 마이크는 조용한 방에서도 잡음이 이보다 크다).</summary>
+    private const float DeadPeak = 0.0001f;
+    /// <summary>이보다 작으면 말소리가 아니라 방 잡음으로 본다.</summary>
+    private const float SpeechPeak = 0.015f;
+
+    private static readonly TimeSpan DeadAfter = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan QuietAfter = TimeSpan.FromSeconds(60);
+
+    /// <summary>마이크에 소리가 안 들어오는 것 같으면 안내 문구, 괜찮으면 null.</summary>
+    public string MicProblem()
+    {
+        var mic = _sources.FirstOrDefault(s => s.Capture is not WasapiLoopbackCapture);
+        if (mic == null) return "마이크를 열지 못해 PC 소리만 녹음 중";
+        if (mic.SilentFor(DeadPeak) >= DeadAfter) return "마이크 소리가 안 들어옵니다. 음소거를 확인하세요";
+
+        // 화상회의에서 듣고만 있을 때는 마이크가 조용한 게 정상 → PC 소리까지 조용할 때만
+        if (_sources.All(s => s.SilentFor(SpeechPeak) >= QuietAfter)) return "말소리가 너무 작습니다. 마이크를 가까이 두세요";
+        return null;
+    }
+
     /// <summary>녹음 시작. 장치를 하나도 열 수 없으면 예외.</summary>
     public void Start()
     {
@@ -146,6 +166,8 @@ internal sealed class MeetingRecorder : IDisposable
         private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private byte[] _convertBuffer = Array.Empty<byte>();
         private float _peak;
+        private long _lastSpeech = Environment.TickCount64;
+        private long _lastSignal = Environment.TickCount64;
 
         public Source(WasapiCapture capture, string path, string label)
         {
@@ -170,12 +192,24 @@ internal sealed class MeetingRecorder : IDisposable
 
         public float TakePeak() => Interlocked.Exchange(ref _peak, 0f);
 
+        /// <summary>threshold 를 넘는 소리가 마지막으로 들어온 뒤 지난 시간 (장치가 끊겨 데이터가 안 와도 늘어난다).</summary>
+        public TimeSpan SilentFor(float threshold) =>
+            TimeSpan.FromMilliseconds(Environment.TickCount64 - Interlocked.Read(ref threshold >= SpeechPeak ? ref _lastSpeech : ref _lastSignal));
+
+        private void Heard(float peak)
+        {
+            if (peak > _peak) _peak = peak;
+            if (peak > DeadPeak) Interlocked.Exchange(ref _lastSignal, Environment.TickCount64);
+            if (peak > SpeechPeak) Interlocked.Exchange(ref _lastSpeech, Environment.TickCount64);
+        }
+
         private void OnData(object sender, WaveInEventArgs e)
         {
             if (e.BytesRecorded == 0) return;
             if (!_isFloat)
             {
                 _writer.Write(e.Buffer, 0, e.BytesRecorded);
+                Heard(Capture.WaveFormat.BitsPerSample == 16 ? Peak16(e.Buffer, e.BytesRecorded) : 1f); // 다른 포맷은 재지 않는다
                 return;
             }
 
@@ -192,7 +226,14 @@ internal sealed class MeetingRecorder : IDisposable
                 _convertBuffer[i * 2 + 1] = (byte)(s >> 8);
             }
             _writer.Write(_convertBuffer, 0, samples * 2);
-            if (peak > _peak) _peak = peak;
+            Heard(peak);
+        }
+
+        private static float Peak16(byte[] buffer, int bytes)
+        {
+            int peak = 0;
+            for (int i = 0; i + 1 < bytes; i += 2) peak = Math.Max(peak, Math.Abs((int)BitConverter.ToInt16(buffer, i)));
+            return peak / 32768f;
         }
 
         public Task StopAsync()
