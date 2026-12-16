@@ -92,6 +92,8 @@ internal sealed class MeetingRecorder : IDisposable
             .ToList();
         if (raw.Count == 0) throw new InvalidOperationException("녹음된 소리가 없습니다.");
 
+        // 다 섞은 뒤에 제 이름으로 바꾼다: 도중에 꺼져도 덜 만든 파일을 완성본으로 잘못 쓰지 않게 (원본도 그대로 남음)
+        string partPath = outputPath + ".part";
         var readers = raw.Select(f => new AudioFileReader(f)).ToList();
         try
         {
@@ -103,17 +105,29 @@ internal sealed class MeetingRecorder : IDisposable
                     mono = new WdlResamplingSampleProvider(mono, TargetSampleRate);
                 mixer.AddMixerInput(mono);
             }
-            WaveFileWriter.CreateWaveFile16(outputPath, mixer);
+            WaveFileWriter.CreateWaveFile16(partPath, mixer);
         }
         finally
         {
             foreach (var r in readers) r.Dispose();
         }
+        File.Move(partPath, outputPath, overwrite: true);
 
         foreach (var f in raw)
         {
             try { File.Delete(f); } catch { /* 지우지 못해도 회의록에는 지장 없음 */ }
         }
+    }
+
+    /// <summary>WAV 에 들어 있는 소리 길이. 없거나 깨진 파일(만들다 꺼져서 머리말 길이가 0 등)이면 0.</summary>
+    public static TimeSpan LengthOf(string wavPath)
+    {
+        try
+        {
+            using var reader = new WaveFileReader(wavPath);
+            return reader.TotalTime;
+        }
+        catch { return TimeSpan.Zero; }
     }
 
     public void Dispose()

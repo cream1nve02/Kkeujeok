@@ -92,11 +92,15 @@ internal sealed class MeetingPipeline
             {
                 SetStatus(m, MeetingStatus.Transcribing);
                 string audioPath = PathOf(m, AudioFile);
-                if (!File.Exists(audioPath))
+                if (MeetingRecorder.LengthOf(audioPath) == TimeSpan.Zero) // 없거나, 만들다 꺼져서 깨진 파일 → 원본에서 다시
                 {
                     Report("소리 정리 중…");
                     await Task.Run(() => MeetingRecorder.MixToFile(FolderOf(m), audioPath));
                 }
+
+                // 소리가 거의 없는 파일을 Whisper 에 넣으면 앱이 통째로 튕길 수 있다
+                if (MeetingRecorder.LengthOf(audioPath) < TimeSpan.FromSeconds(1))
+                    throw new InvalidOperationException("녹음이 1초도 안 돼 받아쓸 수 없습니다.");
 
                 await Transcriber.EnsureModelAsync(new Progress<string>(Report), CancellationToken.None);
 
